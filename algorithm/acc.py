@@ -245,6 +245,12 @@ def parse_acc_cmd(cmd_text: str) -> Tuple:
             i += 1
             continue
         
+        # 优先匹配预设段位名，避免 beta 等 b 开头段位被误判为 b<bid>
+        if validate_dan_name(part, None):
+            dan_name = part
+            i += 1
+            continue
+
         # 获取bid（支持 b<bid> 或 mania 谱面网址）
         parsed_bid, bid_err = parse_bid_or_url(part)
         if bid_err is not None:
@@ -255,7 +261,7 @@ def parse_acc_cmd(cmd_text: str) -> Tuple:
             bid = parsed_bid
             i += 1
             continue
-        
+
         # 获取num_songs
         elif part.isdigit():
             try:
@@ -266,7 +272,7 @@ def parse_acc_cmd(cmd_text: str) -> Tuple:
                 err_msg.append(f"无效的单曲个数: {part}; ")
             i += 1
             continue
-            
+
         # 获取 acc 变化字符串
         elif '-' in part:
             try:
@@ -275,19 +281,13 @@ def parse_acc_cmd(cmd_text: str) -> Tuple:
                 err_msg.append(f"无效的acc变化: {part}; ")
             i += 1
             continue
-        
-        # 如果都不是上面的情况 则视为段位名
-        elif validate_dan_name(part, sv2_flag):
-            try:
-                dan_name = part
-            except ValueError:
-                err_msg.append(f"无效的段位名: {part}; ")
-            i += 1
-            continue
-        
+
         # 未定义的参数
         else:
             i += 1
+
+    if dan_name and sv2_flag and not validate_dan_name(dan_name, True):
+        err_msg.append(f"该段位不支持 ScoreV2 数据: {dan_name}; ")
 
     return dan_name, acc_str, bid, num_songs, sv2_flag, reverse_flag, err_msg
 

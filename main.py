@@ -560,6 +560,12 @@ class OsuManiaToolkit(Star):
                     yield event.plain_result("操作已超时，会话结束。")
             return
 
+        if cmd_text.strip():
+            yield event.plain_result(
+                "未识别到有效段位名或谱面ID（当前仅内置 4K/7K 段位），可发送 /acc help 查看用法。"
+            )
+            return
+
     async def _acc_calculate(self, state: dict) -> str:
         try:
             mode, acc_str, sv2_flag, reverse_flag = (
