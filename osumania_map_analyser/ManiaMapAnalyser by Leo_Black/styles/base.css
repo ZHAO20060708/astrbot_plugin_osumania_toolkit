@@ -4,6 +4,10 @@
     box-sizing: border-box;
 }
 
+[hidden] {
+    display: none !important;
+}
+
 :root {
     --text-primary: #f5f7ff;
     --text-soft: #a9b1d2;
@@ -81,6 +85,14 @@ body {
         border-color 180ms ease,
         box-shadow 180ms ease;
     will-change: opacity, transform, height;
+}
+
+.main-card.card-source-stale {
+    opacity: 1;
+}
+
+.main-card.card-hidden-by-play.card-source-stale {
+    opacity: 0;
 }
 
 .main-card.card-hidden-by-play {

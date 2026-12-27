@@ -1,6 +1,5 @@
 <!DOCTYPE html>
 <html lang="en">
-
 <head>
     <title>MapAnalysis Render Bridge</title>
     <meta charset="UTF-8" />
@@ -27,7 +26,6 @@
     </style>
     <link rel="stylesheet" href="./render_theme.css" />
 </head>
-
 <body>
     <div id="capture-surface">
         <main class="dashboard" id="render-root">
@@ -38,7 +36,11 @@
                             <path d="M12 3.2l2.6 5.3 5.8.8-4.2 4.1 1 5.8L12 16.5 6.8 19.2l1-5.8L3.6 9.3l5.8-.8L12 3.2z"></path>
                         </svg>
                     </span>
+                    <span id="section-time" class="section-time" hidden>[--:-- - --:--]</span>
+                    <span id="rd-column-order" class="rd-column-order" hidden></span>
                     <p id="status" class="status">Waiting to load beatmap file...</p>
+                    <p id="osu-scan-hint" class="osu-scan-hint" hidden></p>
+                    <span id="mma-source-dot" class="mma-source-dot off" aria-hidden="true"></span>
                 </div>
 
                 <div class="star-block" id="rework">
@@ -46,40 +48,84 @@
                         <div class="star-value" id="rework-star">-</div>
                         <div class="star-meta" id="rework-meta">LN%: -<br />Keys: -</div>
                     </div>
-                    <div class="star-right">
-                        <div class="top-right-capsule" id="rework-right-capsule" hidden>-</div>
-                        <div class="star-subtitle" id="rework-diff">-</div>
-                        <div class="star-graph-wrap" id="rework-diff-graph-wrap" hidden>
-                            <svg id="rework-diff-graph" class="star-graph" viewBox="0 0 260 86" preserveAspectRatio="none" aria-label="Difficulty graph" role="img">
-                                <path id="rework-diff-graph-fill" class="star-graph-fill" d=""></path>
-                                <path id="rework-diff-graph-line" class="star-graph-line" d=""></path>
-                                <g id="rework-diff-graph-pause-markers"></g>
-                                <line id="rework-diff-graph-cursor" class="star-graph-cursor" x1="0" y1="0" x2="0" y2="86" hidden></line>
-                                <circle id="rework-diff-graph-cursor-dot" class="star-graph-cursor-dot" cx="0" cy="0" r="2.8" hidden></circle>
-                            </svg>
-                            <div id="rework-diff-graph-error" class="star-graph-error" hidden>Graph unavailable</div>
+                    <div class="star-right-group">
+                        <div class="star-right">
+                            <div class="top-right-capsule" id="rework-right-capsule" hidden>-</div>
+                            <div class="star-subtitle" id="rework-diff">-</div>
+                            <div class="star-graph-wrap" id="rework-diff-graph-wrap" hidden>
+                                <svg id="rework-diff-graph" class="star-graph" viewBox="0 0 260 86" preserveAspectRatio="none" aria-label="Difficulty graph" role="img">
+                                    <defs>
+                                        <clipPath id="rework-diff-graph-play-clip" clipPathUnits="userSpaceOnUse">
+                                            <rect id="rework-diff-graph-play-clip-rect" x="0" y="0" width="0" height="86"></rect>
+                                        </clipPath>
+                                    </defs>
+                                    <path id="rework-diff-graph-fill" class="star-graph-fill" d=""></path>
+                                    <path id="rework-diff-graph-fill-play" class="star-graph-fill-play" d="" clip-path="url(#rework-diff-graph-play-clip)"></path>
+                                    <path id="rework-diff-graph-line" class="star-graph-line" d=""></path>
+                                    <g id="rework-diff-graph-pause-markers"></g>
+                                    <g class="graph-section-overlay is-hidden" aria-hidden="true">
+                                        <rect class="graph-section-mask" x="0" y="0" width="0" height="0"></rect>
+                                        <line class="graph-section-edge graph-section-edge-start" x1="0" x2="0" y1="0" y2="0"></line>
+                                        <line class="graph-section-edge graph-section-edge-end" x1="0" x2="0" y1="0" y2="0"></line>
+                                    </g>
+                                    <line id="rework-diff-graph-cursor" class="star-graph-cursor" x1="0" y1="0" x2="0" y2="86"></line>
+                                    <circle id="rework-diff-graph-cursor-dot" class="star-graph-cursor-dot" cx="0" cy="0" r="2.8"></circle>
+                                </svg>
+                                <div id="rework-diff-graph-error" class="star-graph-error" hidden>Graph unavailable</div>
+                            </div>
+                            <div class="star-caption" id="est-diff-caption">Est. Diff</div>
                         </div>
-                        <div class="star-caption" id="est-diff-caption">Estimate Difficulty</div>
+                        <div class="star-tip" id="star-tip" hidden>
+                            <span class="star-dot" data-level="5"></span>
+                            <span class="star-dot" data-level="4"></span>
+                            <span class="star-dot" data-level="3"></span>
+                            <span class="star-dot" data-level="2"></span>
+                            <span class="star-dot" data-level="1"></span>
+                        </div>
                     </div>
                 </div>
 
+                <div id="content-bar-tabs" class="content-bar-tabs" role="group" aria-label="Card body sections" hidden>
+                    <button type="button" class="content-tab" data-content-tab="Pattern" aria-pressed="false">Pattern</button>
+                    <button type="button" class="content-tab" data-content-tab="Etterna" aria-pressed="false">Etterna</button>
+                    <button type="button" class="content-tab" data-content-tab="Graph" aria-pressed="false">Graph</button>
+                    <button type="button" class="content-tab" data-content-tab="ReworkPP" aria-pressed="false">PP</button>
+                    <button type="button" class="content-tab" data-content-tab="LaneAcc" aria-pressed="false">LaneAcc</button>
+                </div>
+
                 <div class="card-body-shell" id="card-body-shell">
-                    <div class="full-separator" id="sep-pattern" hidden>Pattern</div>
+                    <div class="combined-separator" id="sep-laneacc" hidden>LaneAcc</div>
+                    <div id="laneacc-wrap" class="laneacc-wrap" hidden>
+                        <div class="laneacc-summary">
+                            <div class="laneacc-sv1">
+                                <span class="laneacc-badge">ScoreV1</span>
+                                <span id="laneacc-sv1-value" class="laneacc-sv1-value">100.00%</span>
+                                <span id="laneacc-od" class="laneacc-chip" hidden></span>
+                            </div>
+                            <div id="laneacc-hands" class="laneacc-hands"></div>
+                        </div>
+                        <div id="laneacc-stage" class="laneacc-stage" role="group" aria-label="Lane accuracy">
+                            <div id="laneacc-popover" class="laneacc-popover" hidden></div>
+                        </div>
+                        <div id="laneacc-error" class="laneacc-error" hidden></div>
+                    </div>
+
+                    <div class="combined-separator" id="sep-pattern" hidden>Pattern</div>
                     <ol id="pattern-clusters" class="cluster-bars">
                         <li class="cluster-item empty">No data</li>
                     </ol>
 
-                    <div class="full-separator" id="sep-etterna" hidden>Etterna | Overall: --</div>
+                    <div class="combined-separator" id="sep-etterna" hidden>Etterna | Overall: --</div>
                     <ol id="ett-skill-bars" class="ett-skill-bars" hidden>
                         <li class="ett-skill-item empty">No data</li>
                     </ol>
 
-                    <div class="full-separator" id="sep-pp" hidden>ReworkPP</div>
+                    <div class="combined-separator" id="sep-pp" hidden>ReworkPP</div>
                     <ol id="pp-bars" class="pp-bars" hidden>
                         <li class="pp-item empty">No data</li>
                     </ol>
 
-                    <div class="full-separator" id="sep-graph" hidden>Graph</div>
+                    <div class="combined-separator" id="sep-graph" hidden>Graph</div>
                     <div class="body-graph-wrap" id="body-graph-wrap" hidden>
                         <svg id="body-graph" class="body-graph" viewBox="0 0 260 86" preserveAspectRatio="xMidYMid meet" aria-label="Body difficulty graph" role="img">
                             <defs>
@@ -91,6 +137,11 @@
                             <path id="body-graph-fill-play" class="star-graph-fill-play" d="" clip-path="url(#body-graph-play-clip)"></path>
                             <path id="body-graph-line" class="star-graph-line" d=""></path>
                             <g id="body-graph-pause-markers"></g>
+                            <g class="graph-section-overlay is-hidden" aria-hidden="true">
+                                <rect class="graph-section-mask" x="0" y="0" width="0" height="0"></rect>
+                                <line class="graph-section-edge graph-section-edge-start" x1="0" x2="0" y1="0" y2="0"></line>
+                                <line class="graph-section-edge graph-section-edge-end" x1="0" x2="0" y1="0" y2="0"></line>
+                            </g>
                             <line id="body-graph-cursor" class="star-graph-cursor" x1="0" y1="0" x2="0" y2="86" hidden></line>
                             <circle id="body-graph-cursor-dot" class="star-graph-cursor-dot" cx="0" cy="0" r="2.8" hidden></circle>
                         </svg>
@@ -109,11 +160,17 @@
                     <p id="overlay-title" class="overlay-title">Loading</p>
                     <pre id="overlay-message" class="overlay-message"></pre>
                 </div>
+
+                <div id="feedback-strip" class="feedback-strip" role="group" aria-label="Difficulty feedback" hidden>
+                    <span class="feedback-countdown" aria-hidden="true"></span>
+                    <span class="feedback-question"></span>
+                    <div class="feedback-actions"></div>
+                    <span class="feedback-hint" hidden></span>
+                </div>
             </section>
         </main>
     </div>
 
     <script type="module" src="./render_bridge.js"></script>
 </body>
-
 </html>

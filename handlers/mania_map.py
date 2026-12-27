@@ -19,7 +19,6 @@ from astrbot.api.message_components import Image, Reply
 
 from ..astrbot_service.errors import ManiaMapAnalyserError
 
-
 MODE_FLAG_TO_CONTENT_BAR = {
     "-n": "None",
     "-a": "Auto",
@@ -57,6 +56,8 @@ HELP_TEXT = "\n".join(
 
 def _normalize_bid(value: str) -> str | None:
     value = value.strip()
+    if re.fullmatch(r"b\d+", value, re.IGNORECASE):
+        value = value[1:]
     if value.isdigit() and int(value) > 0:
         return value
 
@@ -90,7 +91,7 @@ def _build_runtime_overrides(mod_text: str) -> dict[str, str | float | None]:
     for candidate in ("dt", "ht", "in", "ho"):
         if normalized.startswith(candidate):
             mod = candidate
-            rate_text = normalized[len(candidate):]
+            rate_text = normalized[len(candidate) :]
             break
 
     if not mod:
@@ -106,7 +107,9 @@ def _build_runtime_overrides(mod_text: str) -> dict[str, str | float | None]:
         try:
             speed_rate = float(rate_text)
         except ValueError as exc:
-            raise ManiaMapAnalyserError(f"{mod.upper()} 倍速参数无效：{rate_text}") from exc
+            raise ManiaMapAnalyserError(
+                f"{mod.upper()} 倍速参数无效：{rate_text}"
+            ) from exc
 
     if not math.isfinite(speed_rate) or speed_rate <= 0:
         raise ManiaMapAnalyserError(f"{mod.upper()} 倍速必须大于 0")
@@ -117,7 +120,9 @@ def _build_runtime_overrides(mod_text: str) -> dict[str, str | float | None]:
     return {"speedRate": speed_rate}
 
 
-def parse_request(raw_text: str) -> tuple[str | None, dict[str, str], dict[str, object]]:
+def parse_request(
+    raw_text: str,
+) -> tuple[str | None, dict[str, str], dict[str, object]]:
     """Parse /ma, /mag and compact variants such as ``/mag5170433+dt``."""
 
     matched = MA_REQUEST_RE.match(raw_text or "")
@@ -125,7 +130,11 @@ def parse_request(raw_text: str) -> tuple[str | None, dict[str, str], dict[str, 
         raise ManiaMapAnalyserError("命令格式无效。输入 /ma help 查看用法。")
 
     normalized = re.sub(r"\s+", "", matched.group("tail") or "").lower()
-    if not normalized or normalized in {"help", "-h", "--help"} or normalized.startswith("help"):
+    if (
+        not normalized
+        or normalized in {"help", "-h", "--help"}
+        or normalized.startswith("help")
+    ):
         return None, {}, {}
 
     content_bar = "Graph" if matched.group("graph") else None
@@ -134,7 +143,7 @@ def parse_request(raw_text: str) -> tuple[str | None, dict[str, str], dict[str, 
         for mode_flag, mode_name in MODE_FLAG_TO_CONTENT_BAR.items():
             if remaining.startswith(mode_flag):
                 content_bar = mode_name
-                remaining = remaining[len(mode_flag):]
+                remaining = remaining[len(mode_flag) :]
                 break
 
     if not remaining:
@@ -180,14 +189,26 @@ async def _render(
         yield event.plain_result("当前谱面分析任务较多，请稍后再试。")
         return
 
+    await semaphore.acquire()
+    task = asyncio.create_task(asyncio.to_thread(generate, *generate_args))
+    if not hasattr(plugin, "_render_tasks"):
+        plugin._render_tasks = set()
+    plugin._render_tasks.add(task)
+
+    def release_slot(completed):
+        plugin._render_tasks.discard(completed)
+        semaphore.release()
+        # A timed-out caller no longer retrieves late worker exceptions.
+        if not completed.cancelled():
+            completed.exception()
+
+    task.add_done_callback(release_slot)
     yield event.plain_result(status_message)
     try:
-        async with semaphore:
-            timeout = float(getattr(plugin, "render_timeout_seconds", 120.0))
-            result = await asyncio.wait_for(
-                asyncio.to_thread(generate, *generate_args),
-                timeout=timeout,
-            )
+        timeout = float(getattr(plugin, "render_timeout_seconds", 120.0))
+        # Cancelling to_thread only cancels its awaiter, not the running thread.
+        # Keep ownership until the worker finishes so retries cannot pile up.
+        result = await asyncio.wait_for(asyncio.shield(task), timeout=timeout)
     except asyncio.TimeoutError:
         yield event.plain_result("谱面分析渲染超时，请稍后再试。")
         return

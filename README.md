@@ -8,13 +8,15 @@
 
 发送 `/omtk` 可在聊天中查看交互式命令帮助菜单。
 
+谱面卡片已同步 ManiaMapAnalyser **2.1.0**（2026-10-24）。单图分析使用新版 Mixed/Roxy 和 Polaris，来源与本地适配见 [`osumania_map_analyser/UPSTREAM.md`](./osumania_map_analyser/UPSTREAM.md)。
+
 ---
 
 ## 核心特性与架构亮点
 
 1. **高精度难度估算（Tosu/JS Parity）**
-   * **多估计算法支持**：内置 `Mixed`（综合推荐）、`Roxy`（111 维元模型 + 7 流 Strain 曲线）、`Sunny`（严格步进插值 + CArrV2 经典有效权重）、`Azusa`、`Daniel`、`Companella`（ONNX 神经网络段位模型，按需惰性加载）。
-   * **Mixed 综合路由**：对齐前沿 RC 路由机制，以 Roxy 算法为核心、附带 Azusa 偏好门控与 Daniel 溢出回退。
+   * **多估计算法支持**：内置 `Mixed`（综合推荐）、`Roxy`（111 维元模型 + 7 流 Strain 曲线）、`Polaris`（4K LN / 7K 校准）、`Sunny`（严格步进插值 + CArrV2 经典有效权重）、`Azusa`、`Daniel`、`Companella`（ONNX 神经网络段位模型，按需惰性加载）。
+   * **Mixed 综合路由**：单图卡片沿用上游 2.1.0 路由，含低难 RC 融合、4K LN 与 7K 的 Polaris 校准。图包批量分析继续使用原有 Python 估计器。
    * **Interlude 浮点单精度逐位对齐**：Python 计算镜像 JS `Math.fround` (float32) 算子量化，消除跨端星数漂移。
    * **新增段位物量数据**：补充包含 `l2`、`t3` 等在内的全新段位物量定义。
 
@@ -64,10 +66,7 @@
 
 1. 将本插件目录克隆或下载至 AstrBot 的 `data/plugins/astrbot_plugin_osumania_toolkit`。
 2. 依赖项由插件自带的引导模块（`dependency_bootstrap.py`）或 AstrBot 自动安装，包含科学计算栈（`numpy`, `scipy`, `pandas`, `matplotlib`, `onnxruntime`）与 `playwright`。
-3. `/ett` 依赖自带的 Linux x86-64 Etterna MinaCalc 运行器 `algorithm/ett/official_minacalc_runner`。插件启动时会自动添加执行权限；若报权限错误，可手动执行：
-   ```bash
-   chmod +x algorithm/ett/official_minacalc_runner
-   ```
+3. `/ett` 自带 Linux x86-64、Linux ARM64 和 Windows 运行器，自动按平台选择。ARM64 使用 Etterna 0.75.1，树莓派无需模拟 x86。源码和重建命令见 [`builder/README.md`](./builder/README.md)。
 4. `/ma` 与 `/mapview` 的单图分析直接复用内置的无头 Chromium 实例进行渲染；成绩转换与散点卡片由内置 Jinja2 模板引擎驱动。
 
 ---
@@ -76,7 +75,7 @@
 
 | 配置项 | 类型 | 默认值 | 说明 |
 |:-----:|:----:|:----:|:----|
-| `omtk_cache_max_age` | int | 24 | 缓存文件最大保留时间（小时），设为 0 在清理时删除所有缓存 |
+| `omtk_cache_max_age` | int | 24 | 旧版 cache 启动时过期清理。谱面卡片、封面、谱面下载缓存每小时清理，至少保留 1 小时，渲染中暂停清理。设为 0 让旧版 cache 在下次启动时立即过期 |
 | `max_file_size_mb` | int | 50 | 允许处理的单个文件大小上限（MB），0 为无限制 |
 | `batch_max_charts` | int | 15 | 图包批量分析单次最多处理谱面数，0 为无限制 |
 | `default_convert_od` | int | 8 | `.mc` 转 `.osu` 时默认的 OverallDifficulty |
@@ -85,7 +84,7 @@
 | `render_timeout_seconds` | int | 120 | 谱面卡片渲染超时限制（秒） |
 | `capture_target` | string | `full_card` | 截图目标：`full_card`（完整卡片）或 `graph_only`（仅难度折线图） |
 | `content_bar` | string | `Auto` | 新版卡片主体：`None`、`Auto`、`Pattern`、`Etterna`、`Graph`、`Full` |
-| `estimator_algorithm` | string | `Mixed` | 难度估算算法：`Mixed`、`Roxy`、`Sunny`、`Azusa`、`Daniel`、`Companella` |
+| `estimator_algorithm` | string | `Mixed` | 难度估算算法：`Mixed`、`Roxy`、`Polaris`、`Sunny`、`Azusa`、`Daniel`、`Companella` |
 | `sr_text` | string | `ReworkSR` | 卡片主难度文本：`ReworkSR`、`MSD`、`Pattern`、`InterludeSR`、`Auto` |
 | `diff_text` | string | `Difficulty` | 卡片副难度文本：`Difficulty`、`Graph`、`MSD`、`Pattern`、`ReworkSR`、`None` |
 | `etterna_version` | string | `0.72.3` | Etterna MinaCalc 版本（支持 `0.72.3`、`0.74.0`、`0.75.0`） |

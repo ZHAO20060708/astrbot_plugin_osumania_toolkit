@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import math
 import os
 import platform
 import subprocess
@@ -19,6 +20,7 @@ OUTPUT_SKILLSETS = [
 
 OFFICIAL_RUNNER_ENV = "ETT_MINACALC_RUNNER"
 OFFICIAL_RUNNER_CANDIDATES = (
+    "official_minacalc_runner-aarch64",
     "official_minacalc_runner",
     "official_minacalc_runner.exe",
 )
@@ -54,6 +56,8 @@ def _ordered_runner_candidates() -> tuple[str, ...]:
     is_windows = platform.system().lower().startswith("win")
     if is_windows:
         return ("official_minacalc_runner.exe", "official_minacalc_runner")
+    if platform.machine().lower() in {"aarch64", "arm64"}:
+        return ("official_minacalc_runner-aarch64",)
     return ("official_minacalc_runner", "official_minacalc_runner.exe")
 
 
@@ -139,6 +143,9 @@ def _parse_runner_stdout(stdout: str) -> Dict[str, float]:
             f"Runner 输出包含非浮点值: '{stdout.strip()}'"
         ) from ex
 
+    if any(not math.isfinite(v) or v < 0 for v in nums):
+        raise OfficialRunnerError("Runner 输出包含无效难度值，未生成分析结果")
+
     return {
         "Overall": nums[0],
         "Stream": nums[1],
@@ -174,6 +181,8 @@ def _run_runner(runner_path: Path, payload: str) -> str:
             timeout=20,
             check=False,
         )
+    except subprocess.TimeoutExpired as ex:
+        raise OfficialRunnerError("MinaCalc 计算超过 20 秒，未生成原谱 MSD。") from ex
     except OSError as ex:
         raise OfficialRunnerError(f"执行 runner 失败 '{runner_path}': {ex}") from ex
 
@@ -186,15 +195,6 @@ def _run_runner(runner_path: Path, payload: str) -> str:
         )
 
     return proc.stdout
-
-
-def _map_7k_to_6k(lane: int) -> int:
-    # Merge center lane into left-middle lane, shift right side by -1.
-    if lane <= 2:
-        return lane
-    if lane == 3:
-        return 2
-    return lane - 1
 
 
 # compute_difficulties 结果缓存：key 含 runner 二进制 sha256（每进程惰性求一次），
@@ -296,32 +296,11 @@ def _compute_difficulties_uncached(
         stdout = _run_runner(runner_path, payload)
         return _parse_runner_stdout(stdout)
     except OfficialRunnerError as err:
-        # Some 7K files trigger assertion in MinaCalc hand-count checker.
-        # Fallback strategy: retry with safe row transforms instead of hard-failing.
+        # A transformed chart cannot establish the difficulty of the original.
+        # Keep all lanes and fail explicitly when MinaCalc cannot handle 7K.
         if normalized_keycount == 7 and _is_row_count_assertion_error(str(err)):
-            # Retry 1: drop center lane notes but keep 7K mode.
-            rows_without_center = _build_noteinfo_rows(
-                osu_obj,
-                normalized_keycount,
-                dropped_lanes={3},
-            )
-            if len(rows_without_center) > 1:
-                try:
-                    payload = _build_payload(normalized_keycount, music_rate, score_goal, rows_without_center)
-                    stdout = _run_runner(runner_path, payload)
-                    return _parse_runner_stdout(stdout)
-                except OfficialRunnerError:
-                    pass
-
-            # Retry 2: project 7K rows into stable 6K layout.
-            rows_projected_6k = _build_noteinfo_rows(
-                osu_obj,
-                keycount=6,
-                lane_mapper=_map_7k_to_6k,
-            )
-            if len(rows_projected_6k) > 1:
-                payload = _build_payload(6, music_rate, score_goal, rows_projected_6k)
-                stdout = _run_runner(runner_path, payload)
-                return _parse_runner_stdout(stdout)
-
+            raise OfficialRunnerError(
+                "MinaCalc 0.75.1 无法计算该 7K 原谱（手部音符计数断言失败）。"
+                "已保留全部轨道，未删中轨或转成 6K，不提供近似 MSD。"
+            ) from err
         raise

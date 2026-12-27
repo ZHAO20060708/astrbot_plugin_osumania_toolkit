@@ -412,14 +412,35 @@ def _compute_curve_gap_residual_correction(
     return _clamp(res, -1.2, 1.2)
 
 
-def _compute_reference_correction(ae: float, dn: float | None, sn: float | None) -> float:
+def _compute_reference_correction(
+    ae: float, dn: float | None, sn: float | None, curve_hints: Any = None
+) -> float:
     x = float(ae)
     if not math.isfinite(x) or x < 10.0 or x > 17.5:
         return 0.0
     if x < 11.5:
         gt, cd, cs_ = _clamp((x - 10.0) / 1.5, 0.0, 1.0), 0.10, 0.06
     elif x < 12.5:
-        gt, cd, cs_ = 1.0, 0.20, 0.13
+        gt = 1.0
+        # 11.5–12.5 带内按 Daniel 参照与 chordRate 决定系数：
+        # 非 chord 主导（chordRate < 0.45）的谱面在 Daniel > 12 时抬升权重。
+        ref_d = dn if dn is not None and math.isfinite(dn) else x
+        chord_rate = None
+        if isinstance(curve_hints, dict):
+            raw_chord = curve_hints.get("chordRate")
+            if isinstance(raw_chord, (int, float)) and math.isfinite(float(raw_chord)):
+                chord_rate = float(raw_chord)
+        stream_weight = (
+            _clamp((0.45 - chord_rate) / 0.15, 0.0, 1.0)
+            if chord_rate is not None
+            else 1.0
+        )
+        if ref_d > 12.0 and stream_weight > 0:
+            t = _clamp((ref_d - 12.0) / 0.8, 0.0, 1.0) * stream_weight
+            cd = 0.20 + (0.20 * t)
+            cs_ = 0.13 + (0.12 * t)
+        else:
+            cd, cs_ = 0.20, 0.13
     elif x < 16.0:
         gt, cd, cs_ = 1.0, 0.40, 0.25
     else:
@@ -430,6 +451,73 @@ def _compute_reference_correction(ae: float, dn: float | None, sn: float | None)
     if sn is not None and math.isfinite(sn):
         corr += cs_ * (sn - x)
     return _clamp(corr * gt, -1.2, 1.2)
+
+
+# ---------------------------------------------------------------------------
+# 马拉松时长修正 (js/estimator/marathonCorrection.js 直译)
+# ---------------------------------------------------------------------------
+# 仅 4K>thresholdS 时由上游 (mapview Mixed 流程) 计算并注入 {durationS, ettValues}；
+# 只降不升：corr>0 时 finalNumeric -= corr，estDiff/star 由修正后数值统一重派生。
+# 参数见 JS L32-37；无 MSD/技能不均衡/时长不足/taper 归零 → 返回 0（不动）。
+
+MARATHON_DURATION_THRESHOLD_S = 300
+MARATHON_CORRECTION_SCALE = 0.40
+MARATHON_CORRECTION_CAP = 0.50
+MARATHON_BALANCE_RATIO = 0.45
+MARATHON_TAPER_LO = 10
+MARATHON_TAPER_HI = 16
+
+
+def _aggregate_marathon_skillsets(ett_values: Any) -> dict[str, float] | None:
+    """JS ``aggregateSkillsets``：ett values 键名首字母大写。"""
+    if not isinstance(ett_values, dict):
+        return None
+    jk = max(
+        float(ett_values.get("JackSpeed") or 0),
+        float(ett_values.get("Chordjack") or 0),
+    )
+    st = max(
+        float(ett_values.get("Stream") or 0),
+        float(ett_values.get("Jumpstream") or 0),
+    )
+    te = float(ett_values.get("Technical") or 0)
+    en = (0.7 * float(ett_values.get("Stamina") or 0)
+          + 0.3 * float(ett_values.get("Handstream") or 0))
+    total = jk + st + te + en
+    if not (total > 1):
+        return None
+    return {"jk": jk, "st": st, "te": te, "en": en, "total": total}
+
+
+def compute_marathon_correction(duration_s: Any, ett_values: Any, numeric: Any) -> float:
+    """JS ``computeMarathonCorrection``：返回修正量（numeric 单位），0 = 不修正。"""
+    if not (float(duration_s) > MARATHON_DURATION_THRESHOLD_S):
+        return 0.0
+    if not isinstance(numeric, (int, float)) or not math.isfinite(numeric):
+        return 0.0
+    num = float(numeric)
+
+    agg = _aggregate_marathon_skillsets(ett_values)
+    if not agg or (
+        max(agg["jk"], agg["st"], agg["te"], agg["en"]) / agg["total"]
+        >= MARATHON_BALANCE_RATIO
+    ):
+        return 0.0
+
+    excess_min = (float(duration_s) - MARATHON_DURATION_THRESHOLD_S) / 60.0
+    raw = min(MARATHON_CORRECTION_CAP, MARATHON_CORRECTION_SCALE * math.log1p(excess_min))
+    if raw <= 0:
+        return 0.0
+
+    taper = 1.0
+    if num >= MARATHON_TAPER_HI:
+        taper = 0.0
+    elif num > MARATHON_TAPER_LO:
+        taper = (MARATHON_TAPER_HI - num) / (MARATHON_TAPER_HI - MARATHON_TAPER_LO)
+    if not (taper > 0):
+        return 0.0
+
+    return raw * taper
 
 
 def _build_error_result(code: str, msg: str, ln: float = 0.0, cc: int = 0) -> dict[str, Any]:
@@ -443,7 +531,7 @@ def estimate_azusa_result(
     source: Any, speed_rate: float = 1.0, od_flag: Any = None, cvt_flag: Any = None,
     *, sunny_result: dict[str, Any] | None = None, daniel_result: dict[str, Any] | None = None,
     with_graph: bool = False, force_sunny_reference_ho: bool = True,
-    chart: Any = None,
+    chart: Any = None, marathon_correction: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     if chart is not None:
         chart_obj = chart.clone()
@@ -460,6 +548,17 @@ def estimate_azusa_result(
         return _build_error_result("NotMania", "Beatmap mode is not mania", ln_ratio, column_count)
     if column_count != 4:
         return _build_error_result("UnsupportedKeys", "Azusa only supports 4K", ln_ratio, column_count)
+
+    # 与 JS azusaEstimator L852-858 同步: RC 模型的 LN 上限。lnRatio>0.18 时
+    # Azusa RC 器对 LN 主导谱面会输出无意义 RC 数值, 故入口处直接拒绝。
+    # 检查位于 buildTapNotes/TooShort 之前 (仅需 ln_ratio, 不调用 _build_tap_notes)。
+    if ln_ratio > AZUSA_CONFIG["rcLnRatioLimit"]:
+        return _build_error_result(
+            "UnsupportedLN",
+            f"Azusa RC scope rejects LN ratio {ln_ratio * 100:.1f}%",
+            ln_ratio,
+            column_count,
+        )
 
     taps = _build_tap_notes(parsed)
     if len(taps) < AZUSA_CONFIG["minNotes"]:
@@ -527,8 +626,21 @@ def estimate_azusa_result(
     cgr = _compute_curve_gap_residual_correction(cal, blend, {"anchorImbalance": ai, "chordRate": cr, "jackQ95": jq}, primary_numeric, sunny_numeric, dnfb)
     pre = _clamp(float(cal) + cgr, -2.0, 20.0)
     out = _calibrate_azusa_output_numeric(pre)
-    ref = _compute_reference_correction(out, dnfb, sunny_numeric)
+    ref = _compute_reference_correction(out, dnfb, sunny_numeric, {"chordRate": cr})
     final = _clamp(float(out) + ref, -2.0, 20.0)
+
+    # 马拉松时长修正（估算器内部应用）：上游注入 {durationS, ettValues}
+    # （缺省/无 MSD 时不触发），只降不升、对数饱和 + numeric taper；
+    # 应用后 estDiff/star 由修正后的 final 统一派生（JS azusaEstimator L962-976）。
+    if marathon_correction:
+        mcorr = compute_marathon_correction(
+            marathon_correction.get("durationS"),
+            marathon_correction.get("ettValues"),
+            final,
+        )
+        if mcorr > 0:
+            final = float(final) - mcorr
+
     est_diff = _numeric_to_rc_label(final)
 
     return {

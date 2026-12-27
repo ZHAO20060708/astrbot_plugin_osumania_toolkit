@@ -57,6 +57,8 @@ def _resolve_model_path() -> Path:
 def _extract_first_numeric_value(value: Any) -> float:
     if isinstance(value, (int, float)):
         return float(value)
+    if isinstance(value, np.generic):
+        return float(value)
     if isinstance(value, np.ndarray):
         flattened = value.reshape(-1)
         if flattened.size > 0:

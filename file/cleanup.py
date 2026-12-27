@@ -1,14 +1,15 @@
 import asyncio
 import shutil
 import time
+from pathlib import Path
 
 from astrbot.api import logger
-from ..config import get_plugin_config
 
-from pathlib import Path
-from ..config import Config
+from ..config import Config, get_plugin_config
 from .path import _get_cache_root
+
 config = get_plugin_config(Config)
+
 
 def _is_safe_cleanup_target(path: Path) -> bool:
     cache_root = _get_cache_root()
@@ -20,19 +21,21 @@ def _is_safe_cleanup_target(path: Path) -> bool:
     except Exception:
         return False
 
-    # 不允许通过 cleanup_paths 删除缓存根目录本身。
-    if target == cache_root:
-        return False
+    roots = (
+        cache_root,
+        cache_root.parent / "outputs",
+        cache_root.parent / "osu-download-cache",
+        cache_root.parent / "cover-cache",
+    )
+    # Only generated/downloaded cache contents are owned by this plugin.
+    # Keep the roots themselves, runtime dependencies, and external uploads.
+    return any(root in target.parents for root in roots)
 
-    try:
-        target.relative_to(cache_root)
-        return True
-    except Exception:
-        return False
-    
+
 async def cleanup_temp_file(file_path: Path, delay: float = 10.0):
     # 兼容旧接口
     await cleanup_paths(file_path, delay=delay)
+
 
 async def cleanup_paths(*paths, delay: float = 10.0):
     """
@@ -97,10 +100,17 @@ def cleanup_old_cache(cache_dir: Path, max_age_hours: int = 24):
             logger.warning(f"拒绝清理根目录样式路径: {resolved_cache_dir}")
             return
 
-        if cache_root is not None and resolved_cache_dir != cache_root:
-            logger.warning(
-                f"缓存目录与插件缓存根不一致，跳过清理: {resolved_cache_dir} (expected: {cache_root})"
-            )
+        if cache_root is None:
+            logger.warning("Cannot resolve plugin cache root; skipping cleanup")
+            return
+        roots = (
+            cache_root,
+            cache_root.parent / "outputs",
+            cache_root.parent / "osu-download-cache",
+            cache_root.parent / "cover-cache",
+        )
+        if resolved_cache_dir not in roots or cache_dir.is_symlink():
+            logger.warning(f"Refusing to clean unmanaged cache root: {cache_dir}")
             return
 
         if not cache_dir.exists():
@@ -151,7 +161,7 @@ def cleanup_old_cache(cache_dir: Path, max_age_hours: int = 24):
                     # 目录使用“目录树内最新修改时间”判断是否过期，避免误删仍在更新中的子内容。
                     latest_mtime = target_path.stat().st_mtime
                     dir_size = 0
-                    for sub in target_path.rglob('*'):
+                    for sub in target_path.rglob("*"):
                         try:
                             if sub.is_symlink():
                                 continue
@@ -189,7 +199,7 @@ def cleanup_old_cache(cache_dir: Path, max_age_hours: int = 24):
         if total_cleaned > 0:
             logger.info(
                 f"缓存清理完成: 删除 {cleaned_file_count} 个文件、{cleaned_dir_count} 个目录，"
-                f"保留 {kept_count} 个路径，释放 {total_size/1024/1024:.2f} MB 空间"
+                f"保留 {kept_count} 个路径，释放 {total_size / 1024 / 1024:.2f} MB 空间"
             )
         else:
             logger.info(f"缓存清理完成: 没有发现过期路径，保留 {kept_count} 个路径")

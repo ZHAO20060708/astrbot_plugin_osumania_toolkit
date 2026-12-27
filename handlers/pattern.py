@@ -25,15 +25,7 @@ from astrbot.api import logger
 from astrbot.api.event import AstrMessageEvent
 from astrbot.api.message_components import Image, Plain
 
-from ..file.cache import CACHE_DIR
-from ..config import Config, get_plugin_config
 from ..algorithm.conversion import convert_mc_to_osu
-from ..algorithm.utils import (
-    parse_cmd,
-    is_mc_file,
-    resolve_meta_data,
-    extract_zip_file,
-)
 from ..algorithm.pattern import (
     PatternNotManiaError,
     PatternParseError,
@@ -41,8 +33,17 @@ from ..algorithm.pattern import (
     format_pattern_result_text,
 )
 from ..algorithm.pattern.card import build_pattern_card_data
+from ..algorithm.utils import (
+    extract_zip_file,
+    is_mc_file,
+    parse_cmd,
+    resolve_meta_data,
+)
+from ..config import Config, get_plugin_config
+from ..file.cache import CACHE_DIR
+from ..file.cleanup import cleanup_paths
+from ..helpers import forward_results, get_attached_file
 from ..render.pattern import render_pattern_card
-from ..helpers import get_attached_file, forward_results
 
 _config = get_plugin_config(Config)
 _CHART_EXTS = (".osu", ".mc", ".osz", ".mcz")
@@ -64,7 +65,9 @@ async def _analyze_single_chart(chart_file: Path, file_name: str, rate: float) -
     target_file = chart_file
     target_name = file_name
     if is_mc_file(str(target_file)):
-        osu_file_path = await asyncio.to_thread(convert_mc_to_osu, str(target_file), str(CACHE_DIR))
+        osu_file_path = await asyncio.to_thread(
+            convert_mc_to_osu, str(target_file), str(CACHE_DIR)
+        )
         target_file = Path(osu_file_path)
         target_name = os.path.basename(osu_file_path)
 
@@ -97,7 +100,9 @@ async def _analyze_zip(zip_file: Path, rate: float) -> tuple[list[_Row], int]:
         errors: list[str] = []
         for chart_file in chart_files:
             try:
-                results.append(await _analyze_single_chart(chart_file, chart_file.name, rate))
+                results.append(
+                    await _analyze_single_chart(chart_file, chart_file.name, rate)
+                )
                 await asyncio.sleep(0)
             except PatternNotManiaError:
                 errors.append(f"{chart_file.name}: 不是 mania 模式")
@@ -106,7 +111,9 @@ async def _analyze_zip(zip_file: Path, rate: float) -> tuple[list[_Row], int]:
             except Exception as e:
                 errors.append(f"{chart_file.name}: 分析失败 - {e}")
         if errors:
-            results.append(_Row("errors", "部分谱面分析失败:\n" + "\n".join(errors), None))
+            results.append(
+                _Row("errors", "部分谱面分析失败:\n" + "\n".join(errors), None)
+            )
         return results, total
     finally:
         if temp_dir.exists():
@@ -162,7 +169,9 @@ async def run_pattern(plugin, event: AstrMessageEvent):
         if found is not None:
             chart_path, file_name = found
             if file_name.lower().endswith((".osz", ".mcz")):
-                yield event.plain_result(f"已收到图包：{file_name}，正在分析，请稍候...")
+                yield event.plain_result(
+                    f"已收到图包：{file_name}，正在分析，请稍候..."
+                )
                 rows, total = await _analyze_zip(chart_path, rate=1.0)
                 if total >= 3:
                     available = sum(1 for r in rows if r.card_data is not None)
@@ -206,7 +215,4 @@ async def run_pattern(plugin, event: AstrMessageEvent):
 
 
 async def _safe_unlink(path: Path):
-    try:
-        path.unlink()
-    except OSError:
-        pass
+    await cleanup_paths(path, delay=0)

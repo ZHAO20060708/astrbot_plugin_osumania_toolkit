@@ -1,5 +1,9 @@
 # Third-party notices
 
+## ManiaMapAnalyser
+
+The browser snapshot is from [LeoBlackMT/osumania_map_analyser](https://github.com/LeoBlackMT/osumania_map_analyser), version 3.1.0, commit `ecd544f` (2026-12-24). Its MIT license is retained in `LICENSES/osumania-map-analyser-MIT.txt`. Snapshot details are in `osumania_map_analyser/UPSTREAM.md`.
+
 ## Sunny Rework compatibility implementation
 
 The files under `osumania_map_analyser/ManiaMapAnalyser by Leo_Black/js/rework/sunnyWindowAlgorithm.js` and
@@ -79,3 +83,9 @@ license or exception is present. The upstream README also describes the
 project as “for personal use”, which conflicts with the root MIT license. Treat
 the root MIT license as the current repository-level grant, but obtain upstream
 author confirmation before commercial redistribution of the model.
+
+## XDC1 algorithm
+
+- Python fallback file: `algorithm/estimator/xdc1.py` (synced from `LeoBlackMT/nonebot-plugin-osumania-toolkit` `68c3569`)
+- Frontend file: `osumania_map_analyser/ManiaMapAnalyser by Leo_Black/js/estimator/xdc1Estimator.js`
+- Source: <https://github.com/TheBagelOfMan/Daniel> (`xdc1`, MIT)

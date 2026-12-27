@@ -107,15 +107,15 @@ async def run_mapview(plugin, event: AstrMessageEvent):
                     yield r
                 return
 
+        modern_request = parse_legacy_mapview_request(cmd_text)
+        if modern_request is not None and getattr(plugin, "render_service", None):
+            modern_bid, render_overrides, runtime = modern_request
+            async for r in render_bid(
+                plugin, event, modern_bid, render_overrides, runtime
+            ):
+                yield r
+            return
         if bid is not None:
-            modern_request = parse_legacy_mapview_request(cmd_text)
-            if modern_request is not None and getattr(plugin, "render_service", None):
-                modern_bid, render_overrides, runtime = modern_request
-                async for r in render_bid(
-                    plugin, event, modern_bid, render_overrides, runtime
-                ):
-                    yield r
-                return
             chart_path, file_name = await _download_by_id(bid)
             row = await analyze_mapview_chart(
                 chart_path, file_name, speed_rate, od_flag, cvt_flag, mod_display, CACHE_DIR

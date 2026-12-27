@@ -2,7 +2,7 @@
   "omtk_cache_max_age": {
     "type": "int",
     "description": "缓存文件最大保留时间（小时）",
-    "hint": "设置为 0 会在下一次清理时删除所有已完成写入的缓存。",
+    "hint": "旧版 cache 在启动时清理。谱面卡片、封面和谱面下载缓存每小时清理，至少保留 1 小时，运行中的渲染任务会阻止清理。设置为 0 仅让旧版 cache 在下次启动时立即过期。",
     "default": 24
   },
   "max_file_size_mb": {
@@ -48,13 +48,13 @@
   "content_bar": {
     "type": "string",
     "description": "新谱面卡片主体内容",
-    "hint": "可选 None、Auto、Pattern、Etterna、Graph、Full；/ma 的 -n/-a/-p/-e/-g 可单次覆盖。",
+    "hint": "可选 None、Auto、Pattern、Etterna、Graph、ReworkPP、LaneAcc、Full；/ma 的 -n/-a/-p/-e/-g 可单次覆盖。",
     "default": "Auto"
   },
   "sr_text": {
     "type": "string",
     "description": "卡片主难度文本",
-    "hint": "可选 ReworkSR、MSD、Pattern、InterludeSR、Auto。",
+    "hint": "可选 ReworkSR、ReworkPP、MSD、Pattern、InterludeSR、Auto。",
     "default": "ReworkSR"
   },
   "diff_text": {
@@ -66,7 +66,7 @@
   "estimator_algorithm": {
     "type": "string",
     "description": "难度估算算法",
-    "hint": "可选 Azusa、Roxy、Mixed、Sunny、Daniel、Companella。",
+    "hint": "可选 Azusa、Roxy、Polaris、Mixed、Sunny、Daniel、Companella、XDC1、Proj7k。",
     "default": "Mixed"
   },
   "etterna_version": {

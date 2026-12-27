@@ -78,6 +78,7 @@ class ChromiumRenderRuntime:
         self.static_root = static_root
         self.idle_timeout_seconds = max(10, idle_timeout_seconds)
         self._jobs: Queue[tuple[RenderRequest, Future[Path]] | None] = Queue()
+        self._state_lock = threading.Lock()
         self._ready = threading.Event()
         self._closed = False
         self._static_server: StaticFileServer | None = None
@@ -95,19 +96,30 @@ class ChromiumRenderRuntime:
 
     def render(self, request: RenderRequest) -> Path:
         self._ready.wait()
-        if self._closed:
-            raise ManiaMapAnalyserError("Chromium 渲染线程已关闭")
-
         future: Future[Path] = Future()
-        self._jobs.put((request, future))
+        with self._state_lock:
+            if self._closed:
+                raise ManiaMapAnalyserError("Chromium 渲染线程已关闭")
+            self._jobs.put((request, future))
         return future.result()
 
     def close(self) -> None:
-        if self._closed:
-            return
-
-        self._closed = True
-        self._jobs.put(None)
+        with self._state_lock:
+            if self._closed:
+                return
+            self._closed = True
+            # A stopped worker will never visit queued jobs. Wake their callers
+            # instead of leaving executor threads blocked on future.result().
+            while True:
+                try:
+                    job = self._jobs.get_nowait()
+                except Empty:
+                    break
+                if job is not None:
+                    job[1].set_exception(
+                        ManiaMapAnalyserError("Chromium 渲染线程已关闭")
+                    )
+            self._jobs.put(None)
         self._thread.join(timeout=5)
 
     def _ensure_runtime_ready(self) -> None:
@@ -115,8 +127,7 @@ class ChromiumRenderRuntime:
             self._static_server = StaticFileServer(self.static_root)
             self._static_server.start()
             self._bridge_url = (
-                f"http://127.0.0.1:{self._static_server.port}"
-                "/bridge/render_bridge.html"
+                f"http://127.0.0.1:{self._static_server.port}/bridge/render_bridge.html"
             )
         if self._browser is None:
             self._launch_browser()
@@ -168,9 +179,11 @@ class ChromiumRenderRuntime:
         page.on("pageerror", lambda exc: page_errors.append(str(exc)))
         page.on(
             "console",
-            lambda message: console_errors.append(f"{message.type}: {message.text}")
-            if message.type in {"error", "warning"}
-            else None,
+            lambda message: (
+                console_errors.append(f"{message.type}: {message.text}")
+                if message.type in {"error", "warning"}
+                else None
+            ),
         )
 
         try:
@@ -194,7 +207,11 @@ class ChromiumRenderRuntime:
                     error_message = f"{error_message} | {error_stack}"
                 raise ManiaMapAnalyserError(error_message)
 
-            selector = "#body-graph-wrap" if request.capture_target == "graph_only" else "#capture-surface"
+            selector = (
+                "#body-graph-wrap"
+                if request.capture_target == "graph_only"
+                else "#capture-surface"
+            )
             page.locator(selector).screenshot(
                 path=str(request.output_path),
                 animations="disabled",
@@ -256,11 +273,14 @@ class ChromiumRenderRuntime:
     @staticmethod
     def _is_browser_crash(exc: Exception) -> bool:
         message = str(exc).lower()
-        return any(indicator in message for indicator in [
-            "target crashed",
-            "browser has been closed",
-            "target page, context or browser has been closed",
-        ])
+        return any(
+            indicator in message
+            for indicator in [
+                "target crashed",
+                "browser has been closed",
+                "target page, context or browser has been closed",
+            ]
+        )
 
     def _normalize_startup_error(self, exc: Exception) -> ManiaMapAnalyserError:
         message = str(exc)
@@ -302,7 +322,9 @@ class ChromiumRenderRuntime:
         return " <- ".join(lines[:3])
 
     @staticmethod
-    def _build_page_diagnostics(page_errors: list[str], console_errors: list[str]) -> str:
+    def _build_page_diagnostics(
+        page_errors: list[str], console_errors: list[str]
+    ) -> str:
         chunks: list[str] = []
         if page_errors:
             chunks.append(f"pageerror={page_errors[0]}")

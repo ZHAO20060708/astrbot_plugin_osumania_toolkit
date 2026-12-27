@@ -13,8 +13,8 @@ from .downloader import download_beatmap_file
 from .errors import ManiaMapAnalyserError, NonManiaBeatmapError
 
 
-_CONTENT_BARS = {"None", "Auto", "Pattern", "Etterna", "Graph", "Full"}
-_SR_TEXTS = {"ReworkSR", "MSD", "Pattern", "InterludeSR", "Auto"}
+_CONTENT_BARS = {"None", "Auto", "Pattern", "Etterna", "Graph", "ReworkPP", "LaneAcc", "Full"}
+_SR_TEXTS = {"ReworkSR", "ReworkPP", "MSD", "Pattern", "InterludeSR", "Auto"}
 _DIFF_TEXTS = {
     "Difficulty",
     "Graph",
@@ -24,7 +24,7 @@ _DIFF_TEXTS = {
     "InterludeSR",
     "None",
 }
-_ESTIMATORS = {"Azusa", "Roxy", "Mixed", "Sunny", "Daniel", "Companella"}
+_ESTIMATORS = {"Azusa", "Roxy", "Polaris", "Mixed", "Sunny", "Daniel", "Companella", "XDC1", "Proj7k"}
 _ETTERNA_VERSIONS = {
     "0.68.0-Unofficial",
     "0.70.0",
@@ -139,6 +139,9 @@ class ManiaMapAnalyserService:
     ) -> dict[str, Any]:
         effective_render_settings = dict(self.render_settings)
         effective_render_settings.update(render_overrides)
+        # graph_only captures #body-graph-wrap. Auto/Pattern can hide that node.
+        if effective_render_settings["captureTarget"] == "graph_only":
+            effective_render_settings["contentBar"] = "Graph"
 
         effective_runtime = {
             "speedRate": 1.0,

@@ -11,7 +11,6 @@ import os
 import re
 import tempfile
 from collections.abc import Callable
-from pathlib import Path
 from typing import Any, NamedTuple
 
 from ...data.roxy_meta_model import (
@@ -21,6 +20,7 @@ from ...data.roxy_meta_model import (
     ROXY_META_SCALE,
 )
 from ...parser.osu_file_parser import osu_file
+from .azusa import compute_marathon_correction
 from .rc import numeric_to_rc_label
 
 try:  # shared.js_fixed 缺失时退回私有等价实现
@@ -132,6 +132,10 @@ ROXY_SCOPE_MAX_LABEL = "> Emik Zeta high"
 ROXY_META_ALGOS: list[str] = ["Azusa", "Sunny", "Daniel", "Roxy"]
 ROXY_REFERENCE_BUCKET_SIZE = 1.0
 ROXY_DISABLED_META_REFERENCES = {"Sunny"}
+# JS roxyMetaModel.generated.js: 退化特征（训练集几乎无覆盖）的标准化取值钳制到
+# 「关闭状态 f=0」水平 ±|mean/scale|，避免训练集外的取值主宰模型输出。
+# 目前名单只有 corr_lowCj（其余 corr_* 的病态程度低若干量级）。
+ROXY_META_DEGENERATE_FEATURES = {"corr_lowCj"}
 ROXY_REFERENCE_GAP_FEATURE_MEAN: list[float] = [
     0.07809006,
     0.29256211,
@@ -195,10 +199,10 @@ def _safe_div(a: float, b: float, fallback: float = 0.0) -> float:
 
 def _to_float(value: Any) -> float:
     """近似 JS ``Number(value)``: 数值原样, 字符串走 :func:`_js_number`, 其余 NaN。"""
-    if isinstance(value, bool):
-        return 1.0 if value else 0.0
-    if isinstance(value, (int, float)):
-        return float(value)
+    if isinstance(value, float):
+        return value
+    if isinstance(value, int):
+        return 1.0 if isinstance(value, bool) else float(value)
     if isinstance(value, str):
         return _js_number(value)
     return math.nan
@@ -316,7 +320,9 @@ def _power_mean(values: list[float], p: float) -> float:
 def _top_tail_mean(sorted_values: list[float], ratio: float) -> float:
     if not sorted_values:
         return 0.0
-    count = max(1, math.ceil(len(sorted_values) * ratio))
+    # JS topTailMean: clamp(ratio, 0.01, 1) 后 Math.round(n*frac)（.5 向上）。
+    frac = _clamp(ratio, 0.01, 1.0)
+    count = max(1, int(math.floor(len(sorted_values) * frac + 0.5)))
     total = sum(sorted_values[len(sorted_values) - count:])
     return total / count
 
@@ -1336,8 +1342,11 @@ def _build_reference_predictions(
     precomputed_sunny_result: dict[str, Any] | None = None,
     precomputed_daniel_result: dict[str, Any] | None = None,
     chart: Any = None,
+    marathon_correction: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     # JS L1167-1203 直译（wantsGraph 恒为 False，graph 不产出）。
+    # 与 JS buildReferencePredictions 一致：referenceOptions 透传 options
+    # （含 marathonCorrection）→ 内部 Azusa 参照同样应用马拉松修正。
     from .azusa import estimate_azusa_result
     from .daniel import estimate_daniel_result
     from .sunny import estimate_sunny_result
@@ -1364,6 +1373,7 @@ def _build_reference_predictions(
             daniel_result=daniel_result,
             force_sunny_reference_ho=False,
             chart=chart,
+            marathon_correction=marathon_correction,
         )
     )
 
@@ -1539,9 +1549,11 @@ def evaluate_roxy_meta_model(features: Any) -> float:
     value = ROXY_META_BETA[0]
     for i in range(len(ROXY_META_FEATURE_NAMES)):
         scale = ROXY_META_SCALE[i] if ROXY_META_SCALE[i] else 1
-        value += ROXY_META_BETA[i + 1] * (
-            (_to_float(features[i]) - ROXY_META_MEAN[i]) / scale
-        )
+        z = (_to_float(features[i]) - ROXY_META_MEAN[i]) / scale
+        if ROXY_META_FEATURE_NAMES[i] in ROXY_META_DEGENERATE_FEATURES:
+            off_z = abs(ROXY_META_MEAN[i] / scale)
+            z = _clamp(z, -off_z, off_z)
+        value += ROXY_META_BETA[i + 1] * z
     return _clamp(value, -2, 30)
 
 
@@ -1707,11 +1719,13 @@ def _compute_azusa_high_gap_lift(
 def _compute_azusa_fusion(
     reference_predictions: dict[str, Any], final_numeric: float
 ) -> float:
-    azusa = (
-        _to_float(reference_predictions.get("Azusa"))
-        if reference_predictions
-        else math.nan
-    )
+    # JS `Number(referencePredictions?.Azusa)` 语义：null→0（参与融合）、
+    # 缺引用/undefined→NaN（跳过融合）。
+    if reference_predictions is None:
+        azusa = math.nan
+    else:
+        azusa_raw = reference_predictions.get("Azusa")
+        azusa = 0.0 if azusa_raw is None else _to_float(azusa_raw)
     base = _to_float(final_numeric)
     if not math.isfinite(azusa) or not math.isfinite(base):
         return float(final_numeric)
@@ -1794,6 +1808,8 @@ def run_roxy_estimator_from_text(
     *,
     precomputed_sunny_result: dict[str, Any] | None = None,
     chart: Any = None,
+    marathon_correction: dict[str, Any] | None = None,
+    debug_mode: str = "full",
 ) -> dict[str, Any]:
     """JS ``runRoxyEstimatorFromText`` 直译。
 
@@ -1877,6 +1893,7 @@ def run_roxy_estimator_from_text(
                 cvt_flag,
                 structural_numeric,
                 chart=chart,
+                marathon_correction=marathon_correction,
             )
             meta_features = _build_roxy_meta_features(
                 meta_predictions, numeric_details, curve, structural_numeric
@@ -1947,6 +1964,20 @@ def run_roxy_estimator_from_text(
                 meta_predictions, js_fixed(unguarded_numeric, 2)
             )
 
+            # 马拉松时长修正（估算器内部应用）：上游注入 {durationS, ettValues}
+            # （缺省/无 MSD 时不触发），只降不升、对数饱和 + numeric taper；
+            # 修正先于 scope 判定执行（贴边图修正后落入 BelowScope 由 Mixed 路由
+            # 同样成立），estDiff/star 由修正后数值统一派生（JS roxyEstimator
+            # L1572-1586）。
+            if marathon_correction:
+                mcorr = compute_marathon_correction(
+                    marathon_correction.get("durationS"),
+                    marathon_correction.get("ettValues"),
+                    final_numeric,
+                )
+                if mcorr > 0:
+                    final_numeric = final_numeric - mcorr
+
             if final_numeric < ROXY_SCOPE_MIN:
                 return _build_scope_result(
                     ROXY_SCOPE_MIN_LABEL,
@@ -1972,16 +2003,22 @@ def run_roxy_estimator_from_text(
 
             est_diff = _numeric_to_roxy_rc_label(final_numeric)
 
-            return {
-                "star": js_fixed(3.4 + 0.38 * final_numeric, 4),
-                "lnRatio": ln_ratio,
-                "columnCount": column_count,
-                "estDiff": est_diff,
-                "numericDifficulty": final_numeric,
-                "numericDifficultyHint": "roxy-meta-ridge-v3",
-                "graph": None,
-                "rawNumericDifficulty": js_fixed(numeric_details["rawNumeric"], 4),
-                "debug": {
+            if debug_mode == "lite":
+                # Mixed 的路由判定只消费 finalNumeric / handBias / anchorRate /
+                # references.Azusa；完整 debug 要为 111 维 meta 特征、7 条流与
+                # 16 项统计逐个 toFixed(4)，实测约占 Roxy 总耗时 27%。
+                debug_payload = {
+                    "finalNumeric": _fmt4(final_numeric),
+                    "stats": {
+                        "handBias": _fmt4(curve["stats"].get("handBias")),
+                        "anchorRate": _fmt4(curve["stats"].get("anchorRate")),
+                    },
+                    "meta": {
+                        "references": {"Azusa": _fmt4(meta_predictions.get("Azusa"))}
+                    },
+                }
+            else:
+                debug_payload = {
                     "notes": len(taps),
                     "rows": len(rows),
                     "rawAgg": _fmt4(numeric_details["rawAgg"]),
@@ -2044,7 +2081,18 @@ def run_roxy_estimator_from_text(
                         }
                         for name, summary in curve["streamSummaries"].items()
                     },
-                },
+                }
+
+            return {
+                "star": js_fixed(3.4 + 0.38 * final_numeric, 4),
+                "lnRatio": ln_ratio,
+                "columnCount": column_count,
+                "estDiff": est_diff,
+                "numericDifficulty": final_numeric,
+                "numericDifficultyHint": "roxy-meta-ridge-v3",
+                "graph": None,
+                "rawNumericDifficulty": js_fixed(numeric_details["rawNumeric"], 4),
+                "debug": debug_payload,
             }
         finally:
             try:
@@ -2063,10 +2111,15 @@ def estimate_roxy_result(
     *,
     precomputed_sunny_result: dict[str, Any] | None = None,
     chart: Any = None,
+    marathon_correction: dict[str, Any] | None = None,
+    debug_mode: str = "full",
 ) -> dict[str, Any]:
-    """统一接口：从文件路径或谱面文本调用 Roxy 估计器。"""
-    if isinstance(source, (str, Path)) and os.path.exists(str(source)):
-        osu_text = Path(source).read_text(encoding="utf-8", errors="replace")
+    """Unified wrapper retained for local AstrBot plugin compatibility & tests."""
+    from pathlib import Path as _Path
+    import os as _os
+
+    if isinstance(source, (str, _Path)) and _os.path.exists(str(source)):
+        osu_text = _Path(source).read_text(encoding="utf-8", errors="replace")
     elif isinstance(source, str):
         osu_text = source
     else:
@@ -2079,4 +2132,6 @@ def estimate_roxy_result(
         cvt_flag=cvt_flag,
         precomputed_sunny_result=precomputed_sunny_result,
         chart=chart,
+        marathon_correction=marathon_correction,
+        debug_mode=debug_mode,
     )

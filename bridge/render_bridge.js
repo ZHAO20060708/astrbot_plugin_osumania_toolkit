@@ -1,14 +1,14 @@
-import { fetchBeatmapFile } from "../osumania_map_analyser/ManiaMapAnalyser by Leo_Black/js/app/analysis.js";
-import { state } from "../osumania_map_analyser/ManiaMapAnalyser by Leo_Black/js/app/appContext.js";
-import { startGraphAnimationLoop } from "../osumania_map_analyser/ManiaMapAnalyser by Leo_Black/js/app/graph.js";
+import { fetchBeatmapFile } from "../osumania_map_analyser/ManiaMapAnalyser by Leo_Black/js/app/core/analysis.js";
+import { state } from "../osumania_map_analyser/ManiaMapAnalyser by Leo_Black/js/app/core/appContext.js";
+import { startGraphAnimationLoop } from "../osumania_map_analyser/ManiaMapAnalyser by Leo_Black/js/app/graph/index.js";
 import {
     hideOverlay,
     setStatus,
     updateCardPlayVisibility,
     updateModeTagVisibility,
     updatePauseCountVisibility,
-} from "../osumania_map_analyser/ManiaMapAnalyser by Leo_Black/js/app/hud.js";
-import { setRecomputeHandler } from "../osumania_map_analyser/ManiaMapAnalyser by Leo_Black/js/app/scheduler.js";
+} from "../osumania_map_analyser/ManiaMapAnalyser by Leo_Black/js/app/ui/hud.js";
+import { setRecomputeHandler } from "../osumania_map_analyser/ManiaMapAnalyser by Leo_Black/js/app/core/scheduler.js";
 import {
     applyAzusaSunnyReferenceHoSetting,
     applyCardBgBlurSetting,
@@ -36,7 +36,7 @@ import {
     applyUseOsuFontSetting,
     applyVibroDetectionSetting,
     applyWsEndpointSetting,
-} from "../osumania_map_analyser/ManiaMapAnalyser by Leo_Black/js/app/settings.js";
+} from "../osumania_map_analyser/ManiaMapAnalyser by Leo_Black/js/app/core/settings.js";
 
 const DEFAULT_SETTINGS = Object.freeze({
     contentBar: "Auto",
@@ -161,7 +161,14 @@ function applyRenderSettings(settings) {
         settings.enableFloatingTriangles === false ? "0" : "0.23",
     );
     applyWsEndpointSetting(settings.wsEndpoint);
-    applyContentBarSetting(settings.contentBar);
+    if (settings.contentBar === "Full") {
+        state.combinedModeEnabled = true;
+        state.combinedModeModules = ["Pattern", "Etterna", "Graph", "ReworkPP"];
+        applyContentBarSetting("Pattern");
+    } else {
+        state.combinedModeEnabled = false;
+        applyContentBarSetting(settings.contentBar);
+    }
     applySrTextSetting(settings.srText);
     applyDiffTextSetting(settings.diffText);
     applyEstimatorAlgorithmSetting(settings.estimatorAlgorithm);
@@ -173,7 +180,8 @@ function applyRenderSettings(settings) {
     applyEnableFloatingTrianglesSetting(settings.enableFloatingTriangles);
     applyCustomBackgroundColorSetting(settings.customBackgroundColor);
     applyUseOsuFontSetting(settings.useOsuFont);
-    applyEnableStatusMarqueeSetting(settings.enableStatusMarquee);
+    // Static screenshots must contain the whole title, including the mapper.
+    applyEnableStatusMarqueeSetting(false);
     applyShowModeTagCapsuleSetting(settings.showModeTagCapsule);
     applyVibroDetectionSetting(settings.vibroDetection);
     applyDebugUseAmountSetting(settings.debugUseAmount);

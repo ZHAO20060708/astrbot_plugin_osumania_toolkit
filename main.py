@@ -3,18 +3,17 @@ import math
 import random
 import re
 import time
+import typing
 from io import BytesIO
 from pathlib import Path
-
-import aiohttp
-from PIL import Image as PILImage
-from PIL import ImageChops, ImageFilter
 
 from astrbot.api import AstrBotConfig, logger
 from astrbot.api.event import AstrMessageEvent, filter
 from astrbot.api.message_components import File, Image, Reply
 from astrbot.api.star import Context, Star
 from astrbot.core.utils.session_waiter import SessionController, session_waiter
+from PIL import Image as PILImage
+from PIL import ImageChops, ImageFilter
 
 # 导入核心算法
 from .algorithm.acc import (
@@ -29,15 +28,13 @@ from .algorithm.acc import (
 )
 from .algorithm.utils import parse_osu_filename
 from .api.osu import download_file_by_id
+from .astrbot_service.dependency_bootstrap import bootstrap_plugin_runtime
 from .config import apply_plugin_config
 from .file.cache import CACHE_DIR
 from .file.cleanup import cleanup_old_cache, cleanup_paths
-from .astrbot_service.dependency_bootstrap import bootstrap_plugin_runtime
 
-import typing
 if typing.TYPE_CHECKING:
     from .astrbot_service.service_mania_map_analyser import ManiaMapAnalyserService
-    from .one_last_image import Config as OLIConfig
 
 
 def _coerce_int(value: object, fallback: int) -> int:
@@ -78,9 +75,12 @@ class OsuManiaToolkit(Star):
         self.config = apply_plugin_config(config)
         self.render_service: "ManiaMapAnalyserService | None" = None
         self.render_startup_error = ""
-        self.render_semaphore = asyncio.Semaphore(
-            max(1, min(_coerce_int(self.config.max_concurrency, 5), 5))
+        self._render_capacity = max(
+            1, min(_coerce_int(self.config.max_concurrency, 5), 5)
         )
+        self.render_semaphore = asyncio.Semaphore(self._render_capacity)
+        self._render_tasks: set[asyncio.Task] = set()
+        self._cleanup_tasks: set[asyncio.Task] = set()
         self.render_timeout_seconds = _coerce_float(
             self.config.render_timeout_seconds,
             120.0,
@@ -88,20 +88,57 @@ class OsuManiaToolkit(Star):
             maximum=900.0,
         )
 
-        # 启动时执行清理逻辑
-        max_age = self.config.omtk_cache_max_age
-        asyncio.create_task(
+        # Preserve the legacy startup cleanup, including its configured age.
+        max_age = _coerce_float(self.config.omtk_cache_max_age, 24.0, minimum=0.0)
+        cleanup_task = asyncio.create_task(
             asyncio.to_thread(cleanup_old_cache, CACHE_DIR, max_age_hours=max_age)
         )
+        self._cleanup_tasks.add(cleanup_task)
+        cleanup_task.add_done_callback(self._cleanup_tasks.discard)
+        self._cache_maintenance_task = asyncio.create_task(self._maintain_cache())
+
+    async def _maintain_cache(self):
+        """Expire generated renderer files hourly while no renderer owns them."""
+        max_age = max(
+            1.0, _coerce_float(self.config.omtk_cache_max_age, 24.0, minimum=0.0)
+        )
+        while True:
+            if not self._render_tasks:
+                # Reserve every render slot before leaving the event loop.
+                # Timed-out workers keep their slots until they actually finish.
+                acquired = 0
+                try:
+                    for _ in range(self._render_capacity):
+                        await self.render_semaphore.acquire()
+                        acquired += 1
+                    for name in ("outputs", "osu-download-cache", "cover-cache"):
+                        cleanup_task = asyncio.create_task(
+                            asyncio.to_thread(
+                                cleanup_old_cache,
+                                self.cache_dir.parent / name,
+                                max_age_hours=max_age,
+                            )
+                        )
+                        try:
+                            await asyncio.shield(cleanup_task)
+                        except asyncio.CancelledError:
+                            # Keep render slots until filesystem work has stopped.
+                            await cleanup_task
+                            raise
+                finally:
+                    for _ in range(acquired):
+                        self.render_semaphore.release()
+            await asyncio.sleep(3600)
 
     async def initialize(self):
         # 确保自带的 MinaCalc 可执行文件具有执行权限（部分安装/拷贝方式会丢失）。
-        runner = self.plugin_dir / "algorithm" / "ett" / "official_minacalc_runner"
-        try:
-            if runner.exists():
-                runner.chmod(0o755)
-        except OSError as e:
-            logger.warning(f"无法为 MinaCalc runner 添加执行权限: {e}")
+        for name in ("official_minacalc_runner", "official_minacalc_runner-aarch64"):
+            runner = self.plugin_dir / "algorithm" / "ett" / name
+            try:
+                if runner.exists():
+                    runner.chmod(0o755)
+            except OSError as e:
+                logger.warning(f"无法为 MinaCalc runner 添加执行权限: {e}")
 
         try:
             await asyncio.to_thread(self._initialize_map_renderer)
@@ -112,6 +149,7 @@ class OsuManiaToolkit(Star):
     def _initialize_map_renderer(self) -> None:
         bootstrap_plugin_runtime(self.plugin_dir, CACHE_DIR.parent)
         from .astrbot_service.service_mania_map_analyser import ManiaMapAnalyserService
+
         self.render_service = ManiaMapAnalyserService(
             plugin_root=self.plugin_dir,
             plugin_data_path=CACHE_DIR.parent,
@@ -141,6 +179,13 @@ class OsuManiaToolkit(Star):
         )
 
     async def terminate(self):
+        self._cache_maintenance_task.cancel()
+        await asyncio.gather(self._cache_maintenance_task, return_exceptions=True)
+        cleanup_tasks = list(self._cleanup_tasks)
+        for task in cleanup_tasks:
+            task.cancel()
+        if cleanup_tasks:
+            await asyncio.gather(*cleanup_tasks, return_exceptions=True)
         if self.render_service is not None:
             await asyncio.to_thread(self.render_service.close)
             self.render_service = None
@@ -564,11 +609,19 @@ class OsuManiaToolkit(Star):
                 )
             return "错误: 未知模式"
         finally:
-            await cleanup_paths(
-                state.get("osu_path"),
-                state.get("downloaded_path"),
-                state.get("converted_path"),
+            paths = tuple(
+                path
+                for path in (
+                    state.get("osu_path"),
+                    state.get("downloaded_path"),
+                    state.get("converted_path"),
+                )
+                if path
             )
+            if paths:
+                task = asyncio.create_task(cleanup_paths(*paths))
+                self._cleanup_tasks.add(task)
+                task.add_done_callback(self._cleanup_tasks.discard)
 
     @filter.command("希腊字母")
     async def osugreek_alias(self, event: AstrMessageEvent):
@@ -586,6 +639,7 @@ class OsuManiaToolkit(Star):
     async def omtk_cmd(self, event: AstrMessageEvent):
         """osu!mania 工具箱帮助。用法: /omtk [命令名] [页码]"""
         from .handlers.omtk import run_omtk
+
         async for r in run_omtk(self, event):
             yield r
 
@@ -593,6 +647,7 @@ class OsuManiaToolkit(Star):
     async def mania_map_cmd(self, event: AstrMessageEvent):
         """新谱面分析卡片。用法: /ma [模式] <bid> [+dt/+ht/+in/+ho]。"""
         from .handlers.mania_map import run_mania_map
+
         async for r in run_mania_map(self, event):
             yield r
 
@@ -600,6 +655,7 @@ class OsuManiaToolkit(Star):
     async def mapview_cmd(self, event: AstrMessageEvent):
         """谱面键型分析与难度估计。BID 和单图使用新前端；图包保留批量分析。"""
         from .handlers.mapview import run_mapview
+
         async for r in run_mapview(self, event):
             yield r
 
@@ -607,6 +663,7 @@ class OsuManiaToolkit(Star):
     async def ett_cmd(self, event: AstrMessageEvent):
         """计算谱面 Etterna MSD。用法: /ett b<bid> x[speed]，或回复谱面/图包文件"""
         from .handlers.ett import run_ett
+
         async for r in run_ett(self, event):
             yield r
 
@@ -614,6 +671,7 @@ class OsuManiaToolkit(Star):
     async def pattern_cmd(self, event: AstrMessageEvent):
         """谱面键型分析。回复 .osu/.mc/.osz/.mcz 文件或 /pattern b<bid>，加 -d 输出详细文本"""
         from .handlers.pattern import run_pattern
+
         async for r in run_pattern(self, event):
             yield r
 
@@ -621,6 +679,7 @@ class OsuManiaToolkit(Star):
     async def analyze_cmd(self, event: AstrMessageEvent):
         """回放作弊分析。回复 .osr/.mr 回放，可选 b<bid> 指定谱面，加 -reason 输出详情"""
         from .handlers.analyze import run_analyze
+
         async for r in run_analyze(self, event):
             yield r
 
@@ -628,6 +687,7 @@ class OsuManiaToolkit(Star):
     async def delta_cmd(self, event: AstrMessageEvent):
         """判定偏差柱状图。回复 .osr/.mr 回放并使用 b<bid> 指定谱面"""
         from .handlers.delta_scatter import run_delta
+
         async for r in run_delta(self, event):
             yield r
 
@@ -635,6 +695,7 @@ class OsuManiaToolkit(Star):
     async def scatter_cmd(self, event: AstrMessageEvent):
         """判定散点图。回复 .osr/.mr 回放并使用 b<bid> 指定谱面"""
         from .handlers.delta_scatter import run_scatter
+
         async for r in run_scatter(self, event):
             yield r
 
@@ -642,6 +703,7 @@ class OsuManiaToolkit(Star):
     async def spectrum_cmd(self, event: AstrMessageEvent):
         """回放打击频谱图。回复 .osr/.mr 回放"""
         from .handlers.replay_viz import run_spectrum
+
         async for r in run_spectrum(self, event):
             yield r
 
@@ -649,6 +711,7 @@ class OsuManiaToolkit(Star):
     async def lifebar_cmd(self, event: AstrMessageEvent):
         """回放血条变化图。回复 .osr 回放"""
         from .handlers.replay_viz import run_lifebar
+
         async for r in run_lifebar(self, event):
             yield r
 
@@ -656,6 +719,7 @@ class OsuManiaToolkit(Star):
     async def pressingtime_cmd(self, event: AstrMessageEvent):
         """回放按键时间分析。回复 .osr/.mr 回放"""
         from .handlers.replay_viz import run_pressingtime
+
         async for r in run_pressingtime(self, event):
             yield r
 
@@ -663,6 +727,7 @@ class OsuManiaToolkit(Star):
     async def percy_cmd(self, event: AstrMessageEvent):
         """LN 投皮修改。回复 .png 面身图片，用法: /percy [目标程度] [lazer]"""
         from .handlers.percy import run_percy
+
         async for r in run_percy(self, event):
             yield r
 
@@ -670,6 +735,7 @@ class OsuManiaToolkit(Star):
     async def cvtscore_cmd(self, event: AstrMessageEvent):
         """成绩转换。/cvtscore [bid] [目标ruleset] [-sv2]，随后按提示发送回放与谱面"""
         from .handlers.cvtscore import run_cvtscore
+
         async for r in run_cvtscore(self, event):
             yield r
 
@@ -768,7 +834,15 @@ class OsuManiaToolkit(Star):
                         v = int(v)
                     kw[k] = v
             try:
-                from .one_last_image import Config as OLIConfig, render_one_last_image, make_side_by_side_diff, make_diagonal_diff
+                from .one_last_image import (
+                    Config as OLIConfig,
+                )
+                from .one_last_image import (
+                    make_diagonal_diff,
+                    make_side_by_side_diff,
+                    render_one_last_image,
+                )
+
                 config = OLIConfig(**kw)
             except Exception as e:
                 yield event.plain_result(f"参数提取或验证错误: {e}")
