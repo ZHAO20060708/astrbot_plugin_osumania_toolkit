@@ -123,13 +123,18 @@ def _build_runtime_overrides(mod_text: str) -> dict[str, str | float | None]:
 def parse_request(
     raw_text: str,
 ) -> tuple[str | None, dict[str, str], dict[str, object]]:
-    """Parse /ma, /mag and compact variants such as ``/mag5170433+dt``."""
+    """Parse /ma, /mag and compact variants such as ``/mag 5170433+dt``."""
 
     matched = MA_REQUEST_RE.match(raw_text or "")
     if not matched:
         raise ManiaMapAnalyserError("命令格式无效。输入 /ma help 查看用法。")
 
-    normalized = re.sub(r"\s+", "", matched.group("tail") or "").lower()
+    remaining_text = (matched.group("tail") or "").strip().lower()
+    # Keep a separator between independent arguments, especially numeric IDs.
+    normalized = re.sub(r"\s*\+\s*", "+", remaining_text)
+    normalized = re.sub(r"^(-[napeg])\s+", r"\1", normalized)
+    if re.search(r"\s", normalized) and not normalized.startswith("help"):
+        raise ManiaMapAnalyserError("请只指定一个谱面 ID，例如 /ma 5774801 +dt。")
     if (
         not normalized
         or normalized in {"help", "-h", "--help"}
@@ -147,14 +152,14 @@ def parse_request(
                 break
 
     if not remaining:
-        raise ManiaMapAnalyserError("缺少 bid。示例：/ma 5199917、/mag5170433+dt")
+        raise ManiaMapAnalyserError("缺少 bid。示例：/ma 5199917、/mag 5170433+dt")
 
     bid_text, mod_text = remaining, ""
     if "+" in remaining:
         bid_text, mod_text = remaining.split("+", 1)
         if not bid_text or not mod_text or "+" in mod_text:
             raise ManiaMapAnalyserError(
-                "命令格式不正确。示例：/ma 5199917、/mag5170433+dt、/ma-g5170433+ht0.75"
+                "命令格式不正确。示例：/ma 5199917、/mag 5170433+dt、/ma -g 5170433+ht0.75"
             )
 
     bid = _normalize_bid(bid_text)

@@ -308,6 +308,10 @@ def build_cvtscore_card_data(
         prefer_bar_chart=True,
     )
 
+    if source_score.get("header_warning"):
+        target_section["warnings_text"] = "；".join(filter(None, (
+            source_score["header_warning"], target_section.get("warnings_text")
+        )))
     return {
         "status_text": "Conversion Complete",
         "source_display": str(source_info.get("display", "Unknown")),
@@ -331,7 +335,9 @@ def validate_replay_status(
         if status == "tooFewKeys":
             return "有效轨道数量过少，无法计算。"
         if status != "OK":
-            return f"回放状态异常: {status}"
+            return "回放损坏或格式无效，请重新上传。"
+        if not getattr(osr_obj, "press_events_chart", None):
+            return "回放中没有有效按键，无法分析。"
         return None
 
     if replay_kind.lower() == "mr":
@@ -339,7 +345,9 @@ def validate_replay_status(
             return "mr 回放对象为空。"
         status = str(getattr(mr_obj, "status", ""))
         if status != "OK":
-            return f"mr 回放状态异常: {status}"
+            return "Malody 回放损坏或格式无效，请重新上传。"
+        if not getattr(mr_obj, "press_events_chart", None):
+            return "回放中没有有效按键，无法分析。"
         return None
 
     return f"不支持的回放类型: {replay_kind}"
@@ -349,6 +357,8 @@ def validate_chart_status(osu_obj: osu_file) -> Optional[str]:
     status = str(getattr(osu_obj, "status", ""))
     if status == "NotMania":
         return "该谱面不是 Mania 模式。"
-    if status != "OK":
-        return f"谱面状态异常: {status}"
+    if status != "OK" or not getattr(osu_obj, "note_rows", None):
+        return "谱面损坏或没有有效音符，请重新上传。"
+    if str(getattr(osu_obj, "GameMode", "")) != "3":
+        return "请使用 Mania 模式的谱面。"
     return None

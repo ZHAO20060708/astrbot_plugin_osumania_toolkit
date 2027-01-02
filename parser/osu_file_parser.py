@@ -159,7 +159,13 @@ class osu_file:
         self.note_rows = self._build_note_rows()
 
         if self.status not in {"Fail", "NotMania"}:
-            self.status = "OK"
+            if not self.note_rows:
+                self.status = "Fail"
+                self.error_message = "谱面中没有有效音符。"
+            elif self.GameMode != "3":
+                self.status = "NotMania"
+            else:
+                self.status = "OK"
 
         logger.debug(f"谱面物件总数: {len(self.note_starts)}")
         logger.debug(f"谱面最后物件时间: {max(self.note_starts) if self.note_starts else 0} ms")

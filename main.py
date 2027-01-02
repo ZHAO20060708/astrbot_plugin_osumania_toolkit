@@ -2,16 +2,15 @@ import asyncio
 import math
 import random
 import re
-import time
 import typing
 from io import BytesIO
 from pathlib import Path
+from uuid import uuid4
 
 from astrbot.api import AstrBotConfig, logger
 from astrbot.api.event import AstrMessageEvent, filter
-from astrbot.api.message_components import File, Image, Reply
+from astrbot.api.message_components import File, Image
 from astrbot.api.star import Context, Star
-from astrbot.core.utils.session_waiter import SessionController, session_waiter
 from PIL import Image as PILImage
 from PIL import ImageChops, ImageFilter
 
@@ -21,13 +20,8 @@ from .algorithm.acc import (
     calculate_acc_change,
     calculate_acc_change_from_dan,
     calculate_acc_from_dan,
-    calculate_map_notes,
     get_acc_result_text,
-    parse_acc_cmd,
-    validate_dan_name,
 )
-from .algorithm.utils import parse_osu_filename
-from .api.osu import download_file_by_id
 from .astrbot_service.dependency_bootstrap import bootstrap_plugin_runtime
 from .config import apply_plugin_config
 from .file.cache import CACHE_DIR
@@ -320,7 +314,7 @@ class OsuManiaToolkit(Star):
             new_height = int(greek_h * (200 / greek_w))
         return greek_img.resize((new_width, new_height), PILImage.Resampling.LANCZOS)
 
-    @filter.command("osugreek")
+    @filter.command("osugreek", alias={"希腊字母"})
     async def osugreek_cmd(
         self,
         event: AstrMessageEvent,
@@ -344,32 +338,12 @@ class OsuManiaToolkit(Star):
             yield event.plain_result(help_text)
             return
 
-        image_component = None
-
-        components_to_check = list(event.message_obj.message)
-        for comp in components_to_check:
-            if isinstance(comp, Reply) and comp.chain:
-                components_to_check.extend(comp.chain)
-
-        for component in components_to_check:
-            if isinstance(component, Image):
-                image_component = component
-                break
-
-        if not image_component:
-            yield event.plain_result(
-                "请在命令中附带一张图片，或回复包含图片的被引用消息"
-            )
-            return
+        from .helpers import effect_image_bytes
 
         try:
-            local_path = await image_component.convert_to_file_path()
-            if not local_path:
-                yield event.plain_result("图片下载失败: 无法获取图片路径")
-                return
-            img_data = Path(local_path).read_bytes()
-        except Exception as e:
-            yield event.plain_result(f"图片下载失败: {e}")
+            img_data = await effect_image_bytes(event)
+        except ValueError as exc:
+            yield event.plain_result(str(exc))
             return
 
         try:
@@ -382,16 +356,14 @@ class OsuManiaToolkit(Star):
             if glitch_intensity is not None and glitch_intensity > 0:
                 chromatic_img = self.add_glitch_effect(chromatic_img, glitch_intensity)
 
-            greek_img_path = self.image_dir / f"{greek_name}.png"
-            if not greek_img_path.exists():
-                available = [f.stem for f in self.image_dir.glob("*.png")]
-                available.sort()
+            available = sorted(f.stem for f in self.image_dir.glob("*.png"))
+            if greek_name not in available:
                 yield event.plain_result(
                     f"未找到 {greek_name}.png\n可用的有: {', '.join(available)}"
                 )
                 return
 
-            greek_img = PILImage.open(greek_img_path).convert("RGBA")
+            greek_img = PILImage.open(self.image_dir / f"{greek_name}.png").convert("RGBA")
             greek_img = self.resize_greek_image(
                 greek_img, original_img.width, original_img.height
             )
@@ -405,10 +377,7 @@ class OsuManiaToolkit(Star):
             combined.paste(chromatic_img, (0, 0))
             combined.paste(greek_img, (x, y), greek_img)
 
-            timestamp = int(time.time() * 1000)
-            random_suffix = random.randint(1000, 9999)
-            temp_filename = f"processed_{timestamp}_{random_suffix}.png"
-            temp_output_path = self.cache_dir / temp_filename
+            temp_output_path = self.cache_dir / f"processed_{uuid4().hex}.png"
 
             combined.save(temp_output_path, format="PNG")
 
@@ -416,7 +385,8 @@ class OsuManiaToolkit(Star):
                 [Image.fromFileSystem(str(temp_output_path.absolute()))]
             )
         except Exception as e:
-            yield event.plain_result(f"图片处理失败: {str(e)}")
+            logger.warning("图片处理失败: %s", type(e).__name__)
+            yield event.plain_result("图片处理失败，请核对参数并重新上传图片。")
             return
 
     async def _get_reply_file(self, event: AstrMessageEvent):
@@ -439,8 +409,10 @@ class OsuManiaToolkit(Star):
 
         if cmd_text.strip().lower() in ["help"]:
             help_text = (
-                "用法: /acc [段位名 | b<谱面ID>] [各曲ACC或当前累计ACC] [-sv2] [-r]\n"
+                "用法: /acc [段位名 | b<谱面ID> | 各曲物量] [曲数] [ACC] [-sv2] [-r]\n"
                 "说明: 用于计算 osu!mania 组曲(段位)中每一首曲子需要的 ACC 或造成的 ACC 变化。\n"
+                "只发 /acc 或 /acc -r 进入交互；也可回复 .osu/.mc 输入 /单曲 1 99.5。\n"
+                "例：/acc beta 95-95-95-95 或 /acc 1145,1419,1981 99-98-97\n"
                 "参数说明:\n"
                 "- 段位名: 指定预设的段位名称。内置段位命名规则如下：\n"
                 "  [danv] Malody 4K Dan (如 1danv2)\n"
@@ -462,109 +434,10 @@ class OsuManiaToolkit(Star):
             yield event.plain_result(help_text)
             return
 
-        dan_name, acc_str, bid, num_songs, sv2_flag, reverse_flag, error_msg = (
-            parse_acc_cmd(cmd_text)
-        )
-        if error_msg:
-            error_text = "\n".join(error_msg)
-            yield event.plain_result(f"错误: {error_text}")
-            return
-        state = {
-            "type": "acc",
-            "status": "init",
-            "acc_str": acc_str,
-            "dan_name": dan_name,
-            "bid": bid,
-            "num_songs": num_songs,
-            "sv2_flag": sv2_flag,
-            "reverse_flag": reverse_flag,
-            "reject_time": 0,
-            "mode": None,
-        }
+        from .handlers.acc import run_acc
 
-        @session_waiter(timeout=60, record_history_chains=False)
-        async def acc_waiter(
-            controller: SessionController, wait_event: AstrMessageEvent
-        ):
-            text = wait_event.message_str.strip()
-            if text == "0":
-                await wait_event.send(wait_event.plain_result("操作已取消。"))
-                controller.stop()
-                return
-
-            if state.get("type") == "acc":
-                if re.match(r"^(\d+(?:\.\d+)?)(?:-(\d+(?:\.\d+)?))+$", text):
-                    state["acc_str"] = text
-                    if state["mode"] in ["predefined", "bid", "custom", "file"]:
-                        result = await self._acc_calculate(state)
-                        await wait_event.send(wait_event.plain_result(result))
-                        controller.stop()
-                        return
-
-                if validate_dan_name(text, state.get("sv2_flag")):
-                    state["mode"], state["dan_name"] = "predefined", text
-                    prompt = "单曲ACC" if state.get("reverse_flag") else "ACC变化"
-                    await wait_event.send(
-                        wait_event.plain_result(f"已选择段位: {text}\n请输入{prompt}:")
-                    )
-                    controller.keep(timeout=60, reset_timeout=True)
-                    return
-
-            await wait_event.send(
-                wait_event.plain_result("输入无效，请重新输入或输入 0 取消。")
-            )
-            controller.keep(timeout=60, reset_timeout=True)
-
-        if bid:
-            state["mode"] = "bid"
-            try:
-                osu_path, osu_name = await download_file_by_id(CACHE_DIR, bid)
-                state["osu_path"] = osu_path
-                meta_data = parse_osu_filename(osu_name)
-                state["display_name"] = (
-                    f"{meta_data['Artist']} - {meta_data['Title']} [{meta_data['Version']}]"
-                    if meta_data
-                    else osu_name
-                )
-                note_counts = await calculate_map_notes(osu_path, num_songs, sv2_flag)
-                state["note_counts"] = note_counts
-                if acc_str:
-                    yield event.plain_result(await self._acc_calculate(state))
-                else:
-                    acc_format = "-".join(
-                        [f"acc{i + 1}" for i in range(len(note_counts))]
-                    )
-                    prompt = "单曲ACC" if reverse_flag else "ACC变化"
-                    yield event.plain_result(
-                        f"谱面物量分布: {'-'.join(str(n) for n in note_counts)}\n请输入{prompt} (格式: {acc_format}):"
-                    )
-                    try:
-                        await acc_waiter(event)
-                    except TimeoutError:
-                        yield event.plain_result("操作已超时，会话结束。")
-                return
-            except Exception as e:
-                yield event.plain_result(f"处理谱面时出错: {str(e)}")
-                return
-
-        if dan_name:
-            state["mode"] = "predefined"
-            if acc_str:
-                yield event.plain_result(await self._acc_calculate(state))
-            else:
-                prompt = "单曲ACC" if reverse_flag else "ACC变化"
-                yield event.plain_result(f"已选择段位: {dan_name}\n请输入{prompt}:")
-                try:
-                    await acc_waiter(event)
-                except TimeoutError:
-                    yield event.plain_result("操作已超时，会话结束。")
-            return
-
-        if cmd_text.strip():
-            yield event.plain_result(
-                "未识别到有效段位名或谱面ID（当前仅内置 4K/7K 段位），可发送 /acc help 查看用法。"
-            )
-            return
+        async for result in run_acc(self, event, cmd_text):
+            yield result
 
     async def _acc_calculate(self, state: dict) -> str:
         try:
@@ -629,11 +502,6 @@ class OsuManiaToolkit(Star):
                 self._cleanup_tasks.add(task)
                 task.add_done_callback(self._cleanup_tasks.discard)
 
-    @filter.command("希腊字母")
-    async def osugreek_alias(self, event: AstrMessageEvent):
-        async for res in self.osugreek_cmd(event):
-            yield res
-
     @filter.command("单曲")
     async def acc_alias(self, event: AstrMessageEvent):
         async for res in self.acc_cmd(event):
@@ -667,7 +535,7 @@ class OsuManiaToolkit(Star):
 
     @filter.command("ett", alias={"msd"})
     async def ett_cmd(self, event: AstrMessageEvent):
-        """计算谱面 Etterna MSD。用法: /ett b<bid> x[speed]，或回复谱面/图包文件"""
+        """计算谱面 Etterna MSD。用法: /ett b<bid> x1.25 0.96，或回复谱面/图包文件"""
         from .handlers.ett import run_ett
 
         async for r in run_ett(self, event):
@@ -788,32 +656,12 @@ class OsuManiaToolkit(Star):
             yield event.plain_result(help_text)
             return
 
-        image_component = None
-
-        components_to_check = list(event.message_obj.message)
-        for comp in components_to_check:
-            if isinstance(comp, Reply) and comp.chain:
-                components_to_check.extend(comp.chain)
-
-        for component in components_to_check:
-            if isinstance(component, Image):
-                image_component = component
-                break
-
-        if not image_component:
-            yield event.plain_result(
-                "请在命令中附带一张图片，或回复包含图片的被引用消息"
-            )
-            return
+        from .helpers import effect_image_bytes
 
         try:
-            local_path = await image_component.convert_to_file_path()
-            if not local_path:
-                yield event.plain_result("图片下载失败: 无法获取图片路径")
-                return
-            img_data = Path(local_path).read_bytes()
-        except Exception as e:
-            yield event.plain_result(f"图片下载失败: {e}")
+            img_data = await effect_image_bytes(event)
+        except ValueError as exc:
+            yield event.plain_result(str(exc))
             return
 
         try:
@@ -851,7 +699,8 @@ class OsuManiaToolkit(Star):
 
                 config = OLIConfig(**kw)
             except Exception as e:
-                yield event.plain_result(f"参数提取或验证错误: {e}")
+                logger.warning("oli 参数错误: %s", type(e).__name__)
+                yield event.plain_result("参数格式有误，请发 /oli help 查看示例。")
                 return
 
             # 图片处理涉及大量矩阵运算，使用 to_thread 放入线程池，防止阻塞机器人异步事件循环导致掉线或被 Kill
@@ -870,10 +719,7 @@ class OsuManiaToolkit(Star):
             else:
                 final_image = rendered
 
-            timestamp = int(time.time() * 1000)
-            random_suffix = random.randint(1000, 9999)
-            temp_filename = f"oli_{timestamp}_{random_suffix}.png"
-            temp_output_path = self.cache_dir / temp_filename
+            temp_output_path = self.cache_dir / f"oli_{uuid4().hex}.png"
 
             final_image.save(temp_output_path, format="PNG")
 
@@ -881,5 +727,6 @@ class OsuManiaToolkit(Star):
                 [Image.fromFileSystem(str(temp_output_path.absolute()))]
             )
         except Exception as e:
-            yield event.plain_result(f"图片处理失败: {str(e)}")
+            logger.warning("图片处理失败: %s", type(e).__name__)
+            yield event.plain_result("图片处理失败，请核对参数并重新上传图片。")
             return

@@ -1,15 +1,8 @@
-import re
-import os
-import matplotlib
-matplotlib.use('Agg')
-
-from matplotlib import pyplot as plt
-
-plt.rcParams['axes.unicode_minus'] = False
+from matplotlib.figure import Figure
 
 from ..parser.osr_file_parser import osr_file
+from .utils import safe_plot, save_plot
 
-from .utils import safe_plot
 
 @safe_plot
 def plot_life(osr_obj: osr_file, output_dir: str) -> str:
@@ -44,19 +37,14 @@ def plot_life(osr_obj: osr_file, output_dir: str) -> str:
 
     times, lives = zip(*points)
 
-    plt.figure(figsize=(12, 4))
-    plt.plot(times, lives, color='green', linewidth=1.5)
-    plt.fill_between(times, 0, lives, alpha=0.2, color='green')
-    plt.xlabel('Time (ms)')
-    plt.ylabel('Health (%)')
-    plt.title(f'HP Bar - {osr_obj.player_name}')
-    plt.grid(alpha=0.3)
-    plt.ylim(0, 100)
+    fig = Figure(figsize=(12, 4))
+    ax = fig.subplots()
+    ax.plot(times, lives, color='green', linewidth=1.5)
+    ax.fill_between(times, 0, lives, alpha=0.2, color='green')
+    ax.set_xlabel('Time (ms)')
+    ax.set_ylabel('Health (%)')
+    ax.set_title(f'HP Bar - {osr_obj.player_name}')
+    ax.grid(alpha=0.3)
+    ax.set_ylim(0, 100)
 
-    safe_base = os.path.basename(osr_obj.file_path).replace('.osr', '')
-    safe_base = re.sub(r'[\\/*?:"<>|]', '_', safe_base)
-    output_path = os.path.join(output_dir, safe_base + "_life.png")
-    plt.tight_layout()
-    plt.savefig(output_path)
-    plt.close()
-    return output_path
+    return save_plot(fig, output_dir, "life")

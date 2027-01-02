@@ -10,7 +10,8 @@ class omtk_help_data:
         ">osu!mania工具箱<\n"
         "发送/omtk显示此信息。发送/omtk <命令名> [页码]获取该命令的详细用法。\n\n"
         "可用命令：\n"
-        "1. /mapview - 谱面键型分析与难度估计\n"
+        "1. /ma 或 /mag - 谱面卡片与难度曲线\n"
+        "   /mapview 或 /rework - 键型分析与图包批处理\n"
         "2. /pressingtime 或 /按压 - 回放按键时间分析\n"
         "3. /analyze 或 /分析 - 作弊分析\n"
         "4. /delta 或 /偏差 - 判定偏差柱状图\n"
@@ -22,7 +23,8 @@ class omtk_help_data:
         "10. /acc 或 /单曲 - 单曲ACC计算\n"
         "11. /ett 或 /msd - 计算谱面MSD\n"
         "12. /cvtscore 或 /转换 - 按目标规则重算回放成绩\n"
-        "13. /omtk report - 反馈问题"
+        "13. /希腊字母 或 /osugreek、/oli - 图片特效\n"
+        "14. /omtk report - 反馈问题"
     )
     # help_text 结构：(命令, 命令名称, 页码, 总页码, 帮助文本)
     help_text = [("rework", "星数重算", "1", "1",
@@ -59,7 +61,7 @@ class omtk_help_data:
             "你可以使用/percy (/投皮)命令来查看或修改 LN 面身图片的投机取巧程度。\n用法：回复一条包含 .png 图片文件的消息，同时发送 /percy [d] [lazer|lzr]。（推荐用文件形式发送以避免被压缩）\n参数说明：\n1. d：目标投机取巧程度（整数）。不填写时仅识别并返回当前程度。\n2. lazer/lzr：按 Lazer 规则处理与显示（可选）。\n示例：/percy（仅识别当前程度）\n/percy 150（将投皮程度调整到 150px）\n/percy 225 lzr（按 Lazer 模式调整）\n注意:\n1. Lazer 模式会进行 -75px 修正（下限 0），同时将图片长度固定在32800px。\n2. 本程序暂不支持渐变颜色面身、非单一颜色、身尾分离或含有图案面身的皮肤。\n3. 请确保回复的图片文件为 .png 格式。\n\n如果你需要批处理、修复面尾白线等高级功能，请前往仓库LeoBlackMT/percy_skin_editor"),
             
             ("acc", "单曲ACC计算", "1", "3",
-            "你可以使用/acc (/单曲)命令来计算osu!mania段位的单曲ACC，或通过单曲ACC推算段内变化。\n支持两种使用方式：\n1. 直接命令模式: /acc [-r] <段位名> <acc>\n/acc [-r] b<bid> [单曲个数] <acc> [-sv2]\n2. 交互模式: 直接发送 /acc [-r]，然后按照提示进行操作。\n本命令可以根据bid或提供文件自动划分单曲且支持自定义物量以及单曲个数。\n\n注意事项:\n1. 使用 ‘-’ 分隔acc。如 99.4-99.3-98.8-97.6\n2. 使用 ‘,’ (半角) 分隔自定义物量。如1145,1419,1981(3首歌的段位)\n3. 支持上传 .osu/.mc 谱面文件。\n4. 命令中包含 -sv2 （即sv2标识）时启用sv2模组\n5. 命令中包含 -r （即反向计算标识）时通过单曲ACC推算段内变化，且只能在首次命令中使用\n6. 指定bid只能在首次命令中使用，且可以使用网址代替。\n\n查看可用段位列表请发送: /omtk acc 2"),
+            "你可以使用/acc (/单曲)命令来计算osu!mania段位的单曲ACC，或通过单曲ACC推算段内变化。\n支持两种使用方式：\n1. 直接命令模式: /acc [-r] <段位名> <acc>\n/acc [-r] b<bid> [单曲个数] <acc> [-sv2]\n/acc 1145,1419,1981 99-98-97\n回复谱面可发 /单曲 1 99.5（单首），也可发 /acc 按默认 4 首分段。\n2. 交互模式: 直接发送 /acc [-r]，然后按照提示进行操作。\n本命令可以根据bid或提供文件自动划分单曲且支持自定义物量以及单曲个数。\n\n注意事项:\n1. 使用 ‘-’ 分隔acc。如 99.4-99.3-98.8-97.6\n2. 使用 ‘,’ (半角) 分隔自定义物量。如1145,1419,1981(3首歌的段位)\n3. 支持上传 .osu/.mc 谱面文件。\n4. 命令中包含 -sv2 （即sv2标识）时启用sv2模组\n5. 命令中包含 -r （即反向计算标识）时通过单曲ACC推算段内变化，且只能在首次命令中使用\n6. 指定bid只能在首次命令中使用，且可以使用网址代替。\n\n查看可用段位列表请发送: /omtk acc 2"),
             
             ("acc", "单曲ACC计算", "2", "3",
             "可用段位列表(*替换为具体的数字，$替换为版本):\n1. Malody 4K Dan: 使用 *danv$ 或 ex*v$\n2. Malody 4K Extra Dan v2 (Sample): 使用 spex*\n3. osu!mania 4K Dan ~ REFORM (DDMythical): 使用 rf* 或 希腊字母(如alpha)\n备注: zeta和eta默认为Thaumiel，spz为Emik，额外支持haku(白段), t3(Tachyon v3), l2(Luminal v2)。\n4. osu!mania 4K LN Dan Courses v2: 使用 ln* \n5. xfpsb: 使用 xfpsb*, 其中*还可以是f \n6. wds0 Dan: 使用 wds0_* ,其中*还可以是j,n,f\n7. Senpai Dan v1: 使用 senpai* 或 senpaiex* \n8. osu!mania 7K Regular Dan Course: 使用 7k*dan 或 7k*, 其中后者包含s,g,z,a \n9. osu!mania 7K LN Dan Course: 使用 7kln*, 其中*还可以是s,g,z,a \n\n查看全部内置段位详情请发送: /omtk acc 3"),
@@ -74,7 +76,7 @@ class omtk_help_data:
             "/mapview 参数说明：\n- bid: 以 b 开头，后跟整数，从官网获取谱面。或输入网址。\n- mods: 以 + 开头，后跟模组名缩写（支持 HR/EZ、DT/HT、IN/HO、DC/NC）。不区分大小写，格式同雨沐机器人。\n- speed: 以 x 或 * 或 × 开头，后跟倍速数值（如 x1.5）。倍速必须在 0.25 到 3.0 之间。\n- OD: 以 OD 开头, OD值必须在 -15 到 15 之间。"),
             
             ("ett", "Etterna难度计算", "1", "1",
-             f"你可以回复包含 .osu/.mc 文件的消息，或回复包含 .osz/.mcz 的消息，或使用 bid/网址 指定谱面来计算谱面MSD。\n命令格式：/ett b<bid> x[speed]\n示例：/ett b4094064 x1.25\n警告：图包分析开销较大，请勿滥用。限制：单文件大小 {config.max_file_size_mb if config.max_file_size_mb > 0 else '无限制'} MB; 处理上限 {config.batch_max_charts if config.batch_max_charts > 0 else '无限制'} 个。\n注意：1. 如果你回复了一个包含谱面/图包文件的消息，命令将忽略bid。\n2. 该命令仅支持 rate（如 x1.5），不支持 mods、OD 覆写和 IN/HO。\n3. 计算结果仅供参考，MSD在不同版本下因算法差异可能不同，本插件使用0.74.0 MinaClac。\n4. 命令别名 /msd"),
+             f"你可以回复包含 .osu/.mc 文件的消息，或回复包含 .osz/.mcz 的消息，或使用 bid/网址 指定谱面来计算谱面MSD。\n命令格式：/ett b<bid> x[倍速] [目标分数率]\n示例：/msd b5774801 x1.25 0.98\n警告：图包分析开销较大，请勿滥用。限制：单文件大小 {config.max_file_size_mb if config.max_file_size_mb > 0 else '无限制'} MB; 处理上限 {config.batch_max_charts if config.batch_max_charts > 0 else '无限制'} 个。\n注意：1. 如果你回复了一个包含谱面/图包文件的消息，命令将忽略bid。\n2. 目标分数率范围 (0, 1]，默认 0.93。仅支持倍速与分数率，不支持 mods、OD 覆写和 IN/HO。\n3. ARM64 使用 MinaCalc 0.75.1，内部上限 0.965（输入 0.98 时按 0.965 计算）。\n4. 命令别名 /msd"),
 
             ("cvtscore", "成绩转换", "1", "3",
              "你可以使用 /cvtscore (/转换) 将同一回放按目标 ruleset 重算成绩。\n"
@@ -103,9 +105,11 @@ class omtk_help_data:
              "全部可用模板和 ruleset：\n" + _build_cvtscore_ruleset_listing_text()),
             
             ("report", "反馈问题", "1", "1",
-             "如果你在使用过程中遇到任何问题、错误或有任何建议，欢迎提交GitHub Issues来反馈给开发者：\nhttps://github.com/LeoBlackMT/nonebot-plugin-osumania-toolkit/issues/new")
+             "如果你在使用过程中遇到任何问题、错误或有任何建议，欢迎提交GitHub Issues来反馈给开发者：\nhttps://github.com/ZHAO20060708/astrbot_plugin_osumania_toolkit/issues/new")
             ]
     command_aliases = {
+        "msd": "ett",
+        "mag": "ma",
         "按压": "pressingtime",
         "分析": "analyze",
         "偏差": "delta",

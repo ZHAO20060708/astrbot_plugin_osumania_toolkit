@@ -1,6 +1,5 @@
-import os
 import math
-import time
+import tempfile
 import shutil
 import asyncio
 import hashlib
@@ -18,7 +17,7 @@ from .estimator.sunny import build_sunny_result
 from .estimator.exceptions import ParseError, NotManiaError
 from .estimator.companella import estimate_companella_result
 from .estimator.shared import load_osu_chart, normalize_cvt_flags
-from .utils import is_mc_file, extract_zip_file, resolve_meta_data
+from .utils import is_mc_file, extract_chart_batch, resolve_meta_data
 from .pattern import PatternParseError, PatternNotManiaError, analyze_pattern_file
 from .estimator.mixed import estimate_mixed_result, apply_companella_to_mixed_result
 
@@ -426,10 +425,10 @@ async def analyze_mapview_chart(
             osu_file_path = await asyncio.to_thread(
                 convert_mc_to_osu,
                 str(target_file),
-                str(cache_dir),
+                str(cache_dir), unique=True,
             )
             target_file = Path(osu_file_path)
-            target_name = os.path.basename(osu_file_path)
+            target_name = Path(file_name).with_suffix(".osu").name
         except Exception as e:
             raise ParseError(f".mc 转 .osu 失败: {e}") from e
 
@@ -459,15 +458,17 @@ async def analyze_mapview_zip(
     cache_dir: Path,
     max_charts: int | None = None,
 ) -> tuple[list[dict[str, Any]], list[str], int]:
-    temp_dir = cache_dir / f"mapview_batch_{int(time.time())}_{os.getpid()}"
-    temp_dir.mkdir(parents=True, exist_ok=True)
+    temp_dir = Path(tempfile.mkdtemp(prefix="mapview_batch_", dir=cache_dir))
 
     results: list[dict[str, Any]] = []
     errors: list[str] = []
 
     try:
         try:
-            chart_files = await asyncio.to_thread(extract_zip_file, zip_file, temp_dir)
+            chart_files, total = await asyncio.to_thread(
+                extract_chart_batch, zip_file, temp_dir,
+                max_charts=config.batch_max_charts if max_charts is None else max_charts,
+            )
         except Exception as e:
             errors.append(f"图包分析失败 - {e}")
             return results, errors, 0
@@ -475,22 +476,8 @@ async def analyze_mapview_zip(
         if not chart_files:
             errors.append("图包中没有可分析的谱面文件。")
             return results, errors, 0
-        total = len(chart_files)
-        # 限制单次处理谱面数量，避免长时间阻塞
-        max_charts = (
-            max_charts
-            if max_charts is not None
-            else (
-                config.batch_max_charts
-                if config.batch_max_charts > 0
-                else len(chart_files)
-            )
-        )
-        if len(chart_files) > max_charts:
-            errors.append(
-                f"图包包含 {len(chart_files)} 个谱面，超过单次处理谱面数量 {max_charts} 个。"
-            )
-            chart_files = chart_files[:max_charts]
+        if total > len(chart_files):
+            errors.append(f"图包包含 {total} 个谱面，按上限只分析前 {len(chart_files)} 个。")
 
         for chart_file in chart_files:
             try:
@@ -501,7 +488,7 @@ async def analyze_mapview_zip(
                     od_flag,
                     cvt_flag,
                     mod_display,
-                    cache_dir,
+                    temp_dir,
                 )
                 results.append(row)
                 # 每个谱面之间短暂让出控制权，避免长时间阻塞事件循环

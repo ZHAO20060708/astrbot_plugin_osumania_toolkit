@@ -9,6 +9,7 @@ original matcher logic.
 
 from __future__ import annotations
 
+import asyncio
 import os
 from pathlib import Path
 from typing import AsyncGenerator, Optional, Sequence, Union
@@ -25,6 +26,7 @@ from astrbot.api.message_components import (
     Reply,
 )
 from astrbot.core import html_renderer
+from astrbot.core.utils.session_waiter import SessionFilter
 
 from .config import Config, get_plugin_config
 
@@ -37,12 +39,35 @@ _FORWARD_PLATFORMS = {"aiocqhttp"}
 ForwardItem = Union[str, Sequence[BaseMessageComponent]]
 
 
+class SenderSessionFilter(SessionFilter):
+    """AstrBot dispatches to a waiter before commands, so key by sender here."""
+
+    def filter(self, event: AstrMessageEvent) -> str:
+        return f"omtk:{event.unified_msg_origin}:{event.get_sender_id()}"
+
+
+async def _attachment_path(resolve) -> Path:
+    try:
+        local = await resolve()
+        if not local or not Path(local).is_file():
+            raise FileNotFoundError
+        path = Path(local)
+        size = path.stat().st_size
+    except Exception as exc:
+        logger.warning("读取附件失败: %s", type(exc).__name__)
+        raise ValueError("附件可能已过期或下载失败，请重新上传。") from exc
+    limit = _max_file_size_bytes()
+    if limit and size > limit:
+        raise ValueError(f"文件过大，超过 {_config.max_file_size_mb} MB 限制。")
+    return path
+
+
 def _max_file_size_bytes() -> int:
     mb = getattr(_config, "max_file_size_mb", 0)
     return mb * 1024 * 1024 if mb and mb > 0 else 0
 
 
-def _iter_components(event: AstrMessageEvent) -> list[BaseMessageComponent]:
+def _iter_components(event: AstrMessageEvent, *, quoted_first=True) -> list[BaseMessageComponent]:
     """All components of the current message plus any quoted (Reply) message."""
     comps: list[BaseMessageComponent] = list(event.message_obj.message)
     expanded: list[BaseMessageComponent] = []
@@ -50,7 +75,20 @@ def _iter_components(event: AstrMessageEvent) -> list[BaseMessageComponent]:
         if isinstance(comp, Reply) and comp.chain:
             expanded.extend(comp.chain)
     # Quoted message first (commands are usually "reply to a file"), then current.
-    return expanded + comps
+    return expanded + comps if quoted_first else comps + expanded
+
+
+async def effect_image_bytes(event: AstrMessageEvent) -> bytes:
+    """Image effects prefer direct images and otherwise use the quoted picture."""
+    for comp in _iter_components(event, quoted_first=False):
+        if isinstance(comp, Image):
+            path = await _attachment_path(comp.convert_to_file_path)
+            try:
+                return await asyncio.to_thread(path.read_bytes)
+            except OSError as exc:
+                logger.warning("读取图片失败: %s", type(exc).__name__)
+                raise ValueError("读取图片失败，请重新上传。") from exc
+    raise ValueError("请在命令中附带一张图片，或回复包含图片的被引用消息。")
 
 
 async def get_attached_file(
@@ -65,28 +103,17 @@ async def get_attached_file(
     precise message to the user.
     """
     exts = tuple(e.lower() for e in exts)
-    max_size = _max_file_size_bytes()
 
     for comp in _iter_components(event):
         if isinstance(comp, File):
             name = os.path.basename((comp.name or "file").replace("\\", "/"))
             if exts and not name.lower().endswith(exts):
                 raise ValueError(f"请回复 {('/'.join(exts))} 格式的文件。")
-            local = await comp.get_file()
-            if not local or not os.path.exists(local):
-                return None
-            path = Path(local)
-            if max_size and path.stat().st_size > max_size:
-                raise ValueError(
-                    f"文件过大，超过 {_config.max_file_size_mb} MB 限制。"
-                )
-            return path, name
+            return await _attachment_path(comp.get_file), name
 
         if include_image and isinstance(comp, Image):
-            local = await comp.convert_to_file_path()
-            if not local or not os.path.exists(local):
-                return None
-            name = os.path.basename(local)
+            local = await _attachment_path(comp.convert_to_file_path)
+            name = local.name
             if exts and not name.lower().endswith(exts):
                 raise ValueError(
                     f"请回复 {('/'.join(exts))} 格式的图片（建议以文件形式发送以避免压缩）。"

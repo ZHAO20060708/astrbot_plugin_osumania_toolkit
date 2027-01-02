@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import uuid
 from collections import Counter
 from typing import Optional
 
@@ -26,7 +27,7 @@ def _col(column: int, keys: int) -> int:
     return int(512.0 * (2.0 * column + 1.0) / (2.0 * keys))
 
 
-def convert_mc_to_osu(mc_file_path: str, output_dir: Optional[str] = None) -> str:
+def convert_mc_to_osu(mc_file_path: str, output_dir: Optional[str] = None, *, unique: bool = False) -> str:
     """
     Summary:
         将 .mc 文件转换为 .osu 文件。
@@ -105,7 +106,8 @@ def convert_mc_to_osu(mc_file_path: str, output_dir: Optional[str] = None) -> st
     if output_dir is None:
         output_dir = os.path.dirname(mc_file_path)
     base_name = os.path.splitext(os.path.basename(mc_file_path))[0]
-    output_path = os.path.join(output_dir, f"{base_name}.osu")
+    output_name = uuid.uuid4().hex if unique else base_name
+    output_path = os.path.join(output_dir, f"{output_name}.osu")
 
     lines = [
         'osu file format v14',
@@ -215,7 +217,7 @@ def convert_mc_to_osu(mc_file_path: str, output_dir: Optional[str] = None) -> st
         converted_notes.append({
             'x': x, 'column_idx': column_idx, 'start_time_ms': n_time_ms,
             'end_time_ms': end_time_ms, 'type_str': type_str,
-            'vol': n.get('vol', 100), 'sound': n.get('sound', 0),
+            'vol': n.get('vol', 100), 'sound': n.get('sound') or '',
         })
 
     adjusted_tail_count = 0
@@ -246,9 +248,9 @@ def convert_mc_to_osu(mc_file_path: str, output_dir: Optional[str] = None) -> st
         sound = item['sound']
 
         if end_time_ms is not None:
-            line_str = f'{x},192,{n_time_ms},{type_str},{sound},{end_time_ms}:0:0:0:{vol}:'
+            line_str = f'{x},192,{n_time_ms},{type_str},0,{end_time_ms}:0:0:0:{vol}:{sound}'
         else:
-            line_str = f'{x},192,{n_time_ms},{type_str},{sound},0:0:0:{vol}:'
+            line_str = f'{x},192,{n_time_ms},{type_str},0,0:0:0:{vol}:{sound}'
         lines.append(line_str)
 
     try:

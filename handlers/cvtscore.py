@@ -25,7 +25,7 @@ from ..algorithm.scoring.state import (
 from ..algorithm.scoring.ruleset import get_ruleset_quick_help_text, parse_cvtscore_cmd
 from ..algorithm.utils import parse_bid_or_url
 from ..render.cvtscore import render_cvtscore_card
-from ..helpers import get_attached_file
+from ..helpers import get_attached_file, SenderSessionFilter
 
 _REPLAY_EXTS = (".osr", ".mr")
 _CHART_EXTS = (".osu", ".mc")
@@ -60,8 +60,8 @@ async def _load_replied_file(event: AstrMessageEvent, state: dict) -> str | None
     error string, or None (no file found / loaded OK)."""
     try:
         found = await get_attached_file(event, _ALL_EXTS)
-    except ValueError:
-        return "回复消息中的文件既不是有效回放也不是有效谱面。"
+    except ValueError as exc:
+        return str(exc)
     if not found:
         return None
     path, name = found
@@ -99,8 +99,9 @@ async def run_cvtscore(plugin, event: AstrMessageEvent):
                 yield m
             return
     except Exception as exc:
+        logger.warning("成绩转换失败: %s", type(exc).__name__)
         await cleanup_cvtscore_state(state)
-        yield event.plain_result(f"处理失败: {exc}")
+        yield event.plain_result("成绩转换失败，请核对回放和谱面或稍后重试。")
         return
 
     # --- interactive ---
@@ -133,8 +134,8 @@ async def run_cvtscore(plugin, event: AstrMessageEvent):
             if stage == "need_replay":
                 try:
                     found = await get_attached_file(wait_event, _REPLAY_EXTS)
-                except ValueError:
-                    return await reject("请发送 .osr/.mr 回放文件，或输入 0 取消。")
+                except ValueError as exc:
+                    return await reject(f"{exc} 输入 0 取消。")
                 if found is not None:
                     err = await load_replay_from_path(found[0], found[1], state, CACHE_DIR)
                     if err:
@@ -149,8 +150,8 @@ async def run_cvtscore(plugin, event: AstrMessageEvent):
             elif stage == "need_chart":
                 try:
                     found = await get_attached_file(wait_event, _CHART_EXTS)
-                except ValueError:
-                    return await reject("请发送 .osu/.mc 谱面文件，或输入 b<bid>，输入 0 取消。")
+                except ValueError as exc:
+                    return await reject(f"{exc} 输入 0 取消。")
                 if found is not None:
                     err = await load_chart_from_path(found[0], found[1], state, CACHE_DIR)
                     if err:
@@ -196,12 +197,13 @@ async def run_cvtscore(plugin, event: AstrMessageEvent):
                 await wait_event.send(m)
             controller.stop()
         except Exception as exc:
+            logger.warning("成绩转换失败: %s", type(exc).__name__)
             await cleanup_cvtscore_state(state)
-            await wait_event.send(wait_event.plain_result(f"处理失败: {exc}"))
+            await wait_event.send(wait_event.plain_result("成绩转换失败，请核对回放和谱面或稍后重试。"))
             controller.stop()
 
     try:
-        await waiter(event)
+        await waiter(event, session_filter=SenderSessionFilter())
     except TimeoutError:
         await cleanup_cvtscore_state(state)
         yield event.plain_result("操作已超时，会话结束。")

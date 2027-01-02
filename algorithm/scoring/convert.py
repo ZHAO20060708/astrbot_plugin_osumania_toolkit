@@ -9,7 +9,7 @@ from ...parser.osr_file_parser import osr_file
 from ...parser.osu_file_parser import osu_file
 from ...parser.ruleset_file_parser import ruleset_file
 
-from .score import get_score_result
+from .score import get_score_result, grade_and_lamps
 
 
 def compute_cvtscore(
@@ -121,7 +121,7 @@ def _align_source_score_with_osr_header(
         return score
 
     counts = _counts_from_osr_for_ruleset(source_ruleset, osr_obj)
-    if not counts:
+    if not counts or not sum(counts):
         return score
 
     merged = dict(score)
@@ -140,7 +140,9 @@ def _align_source_score_with_osr_header(
     combo["best_combo"] = max(0, best_combo)
     combo["combo_breaks"] = max(0, combo_breaks)
     merged["combo"] = combo
-
+    merged.update(grade_and_lamps(source_ruleset.raw_data, counts, combo["combo_breaks"], acc_frac))
+    if abs(acc_frac - fallback_acc) >= 0.02:
+        merged["header_warning"] = "回放头与重算 ACC 相差至少 2 个百分点，请核对谱面版本。"
     return merged
 
 
@@ -268,6 +270,8 @@ def _format_score_block(title: str, score: dict[str, Any], rs: ruleset_file) -> 
     ]
 
     warnings = _visible_warnings(score)
+    if score.get("header_warning"):
+        warnings.insert(0, score["header_warning"])
     if warnings:
         lines.append("警告: " + "；".join(warnings[:3]))
 

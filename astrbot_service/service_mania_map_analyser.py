@@ -157,7 +157,7 @@ class ManiaMapAnalyserService:
             speed_rate = 1.0
         effective_runtime["speedRate"] = speed_rate
         od_flag = effective_runtime.get("odFlag")
-        effective_runtime["odFlag"] = str(od_flag).strip() or None if od_flag else None
+        effective_runtime["odFlag"] = (str(od_flag).strip() or None) if od_flag is not None else None
         cvt_flag = effective_runtime.get("cvtFlag")
         effective_runtime["cvtFlag"] = (
             str(cvt_flag).strip().upper() if cvt_flag else None

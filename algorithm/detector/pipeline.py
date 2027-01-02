@@ -111,7 +111,9 @@ def format_analyze_result(result: dict[str, Any], show_reason: bool) -> str:
             f"<!>此成绩检测到作弊：\n{reason_str}\n"
             "仅供参考，请结合其他信息进行判断。"
         )
-    if sus and show_reason:
+    if sus:
+        if not show_reason:
+            return "<*>此成绩检测到可疑。仅供参考，可加 -reason 查看详情。"
         return (
             f"<*>此成绩检测到可疑：\n{reason_str}\n"
             "仅供参考，请结合其他信息进行判断。"

@@ -2,17 +2,20 @@ from __future__ import annotations
 
 import asyncio
 import functools
-import os
 import shutil
-import time
+import tempfile
 from pathlib import Path
 
 from ...parser.osu_file_parser import osu_file
+from ...config import Config, get_plugin_config
 
 from ..conversion import convert_mc_to_osu
 from ..estimator.exceptions import NotManiaError, ParseError
 from ..estimator.sunny import est_diff, estimate_sunny_result
-from ..utils import extract_zip_file, is_mc_file, parse_osu_filename
+from ..utils import extract_chart_batch, is_mc_file, parse_osu_filename
+
+
+config = get_plugin_config(Config)
 
 
 async def get_rework_result(
@@ -79,7 +82,7 @@ async def process_chart_file(chart_file: Path, speed_rate: float, od_flag, cvt_f
             osu_file_path = await asyncio.to_thread(
                 convert_mc_to_osu,
                 str(chart_file),
-                str(chart_file.parent),
+                str(chart_file.parent), unique=True,
             )
             chart_file = Path(osu_file_path)
 
@@ -103,12 +106,12 @@ async def process_chart_file(chart_file: Path, speed_rate: float, od_flag, cvt_f
 
 async def process_zip_file(CACHE_DIR: Path, zip_file: Path, speed_rate: float, od_flag, cvt_flag, mod_display: str) -> list[str]:
     results = []
-    temp_dir_name = f"rework_batch_{int(time.time())}_{os.getpid()}"
-    temp_path = CACHE_DIR / temp_dir_name
-    temp_path.mkdir(parents=True, exist_ok=True)
+    temp_path = Path(tempfile.mkdtemp(prefix="rework_batch_", dir=CACHE_DIR))
 
     try:
-        chart_files = await asyncio.to_thread(extract_zip_file, zip_file, temp_path)
+        chart_files, _ = await asyncio.to_thread(
+            extract_chart_batch, zip_file, temp_path, max_charts=config.batch_max_charts
+        )
 
         if not chart_files:
             return ["压缩包中没有找到可处理的谱面文件"]

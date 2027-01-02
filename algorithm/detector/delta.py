@@ -5,7 +5,7 @@ from ..matching.matching import match_notes_and_presses
 from ...config import Config
 from ...parser.osr_file_parser import osr_file
 from ...parser.osu_file_parser import osu_file
-from ...parser.ruleset_file_parser import ruleset_file
+from ..scoring.ruleset import build_default_rulesets as _build_default_rulesets
 from .delta_chord import detect_chord_near_zero_cluster, detect_chord_sync_template
 from .delta_context import detect_gap_ghost_context_v2
 from .delta_correlation import detect_column_autocorr_and_drift, detect_cross_correlation
@@ -14,32 +14,6 @@ from .helpers import build_chord_groups
 from .types import AnalysisResult, Signal
 
 config = get_plugin_config(Config)
-
-_SCOREV2_MOD_BIT = 536870912
-
-
-def _has_scorev2_mod(osr_obj: osr_file) -> bool:
-    mod_value = int(getattr(osr_obj, "mod", 0) or 0)
-    if mod_value & _SCOREV2_MOD_BIT:
-        return True
-
-    mods = getattr(osr_obj, "mods", [])
-    if isinstance(mods, list):
-        return any(str(m).lower() == "scorev2" for m in mods)
-    return False
-
-
-def _build_default_rulesets(osu_obj: osu_file, osr_obj: osr_file) -> list[ruleset_file]:
-    od_value = float(getattr(osu_obj, "od", 8.0) or 8.0)
-    prefer_sv2 = _has_scorev2_mod(osr_obj)
-    order = ["osu-sv2", "osu"] if prefer_sv2 else ["osu", "osu-sv2"]
-
-    built: list[ruleset_file] = []
-    for name in order:
-        rs = ruleset_file(("template", name, od_value))
-        if rs.status == "OK":
-            built.append(rs)
-    return built
 
 
 def _match_for_delta(osr_obj: osr_file, osu_obj: osu_file) -> dict:

@@ -1,36 +1,19 @@
-import re
-import os
-import numpy as np
 import asyncio
-import traceback
-import gc
-import matplotlib
-matplotlib.use('Agg') 
+import os
 
-from matplotlib import pyplot as plt
+import numpy as np
 from matplotlib import colors
+from matplotlib.figure import Figure
 from scipy.fft import fft, fftfreq
-
-plt.rcParams['axes.unicode_minus'] = False
 
 from ..parser.osr_file_parser import osr_file
 from ..parser.osu_file_parser import osu_file
-from .utils import safe_plot, match_for_visualization
+from .utils import match_for_visualization, safe_plot, save_plot
+
 
 async def run_plot_comprehensive(output_dir: str, osr_obj: osr_file, osu_obj: osu_file=None):
-    loop = asyncio.get_running_loop()
-    def wrapped():
-        try:
-            return plot_comprehensive(output_dir, osr_obj, osu_obj=osu_obj)
-        except Exception as e:
-            traceback.print_exc()
-            raise
-        finally:
-            # 确保清理资源
-            plt.close('all')
-            gc.collect()
-    img_path = await loop.run_in_executor(None, wrapped)
-    return img_path
+    return await asyncio.to_thread(plot_comprehensive, output_dir, osr_obj, osu_obj)
+
 
 @safe_plot
 def plot_comprehensive(output_dir: str, osr_obj: osr_file, osu_obj: osu_file = None) -> str:
@@ -115,7 +98,8 @@ def plot_comprehensive(output_dir: str, osr_obj: osr_file, osu_obj: osu_file = N
 
     # 根据是否有 osu_obj 决定子图布局
     if osu_obj is not None:
-        fig, axes = plt.subplots(2, 2, figsize=(16, 12))
+        fig = Figure(figsize=(16, 12))
+        axes = fig.subplots(2, 2)
         ax1, ax2, ax3, ax4 = axes.ravel()
 
         # 左上：按压分布图
@@ -203,11 +187,11 @@ def plot_comprehensive(output_dir: str, osr_obj: osr_file, osu_obj: osu_file = N
 
         # 主标题
         fig.suptitle(f'Replay Analysis - {player_name} | {file_basename}', fontsize=14, fontweight='bold')
-        plt.tight_layout()
-        output_path = os.path.join(output_dir, re.sub(r'[\/*?:"<>|]', '_', file_basename) + "_comprehensive.png")
+        kind = "comprehensive"
     else:
         # 无 osu_obj，只绘制两个图：按压分布 + 频谱
-        fig, axes = plt.subplots(1, 2, figsize=(16, 6))
+        fig = Figure(figsize=(16, 6))
+        axes = fig.subplots(1, 2)
         ax1, ax2 = axes
 
         # 左：按压分布
@@ -253,9 +237,6 @@ def plot_comprehensive(output_dir: str, osr_obj: osr_file, osu_obj: osu_file = N
                     bbox=dict(boxstyle='round', facecolor='lightgreen', alpha=0.5))
 
         fig.suptitle(f'Replay Analysis - {player_name} | {file_basename}', fontsize=14, fontweight='bold')
-        plt.tight_layout()
-        output_path = os.path.join(output_dir, re.sub(r'[\/*?:"<>|]', '_', file_basename) + "_dual.png")
+        kind = "dual"
 
-    plt.savefig(output_path)
-    plt.close()
-    return output_path
+    return save_plot(fig, output_dir, kind)

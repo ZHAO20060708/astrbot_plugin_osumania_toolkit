@@ -16,19 +16,13 @@ from astrbot.api.message_components import Image
 
 from ..file.cache import CACHE_DIR
 from ..file.cleanup import cleanup_temp_file
-from ..parser.osr_file_parser import osr_file
 from ..parser.osu_file_parser import osu_file
-from ..parser.mr_file_parser import mr_file
+from ..algorithm.scoring.state import read_replay
+from ..algorithm.scoring.card import validate_chart_status
+from ..astrbot_service.errors import ManiaMapAnalyserError
 from ..api.osu import download_file_by_id
 from ..algorithm.utils import parse_cmd
-from ..algorithm.conversion import convert_mr_to_osr
 from ..helpers import get_attached_file
-
-_REPLAY_STATUS_ERRORS = {
-    "NotMania": "该回放不是 Mania 模式。",
-    "tooFewKeys": "有效轨道数量过少，无法分析。",
-    "init": "回放尚未process。",
-}
 
 
 async def _run_delta_scatter(event: AstrMessageEvent, plot_func):
@@ -54,33 +48,27 @@ async def _run_delta_scatter(event: AstrMessageEvent, plot_func):
     osu_path = None
     output_path = None
     try:
-        if file_name.lower().endswith(".mr"):
-            mr_obj = await asyncio.to_thread(mr_file, osr_path)
-            osr = await asyncio.to_thread(convert_mr_to_osr, mr_obj)
-        else:
-            osr = await asyncio.to_thread(osr_file, osr_path)
-            await asyncio.to_thread(osr.process)
-
-        if osr.status in _REPLAY_STATUS_ERRORS:
-            yield event.plain_result(_REPLAY_STATUS_ERRORS[osr.status])
+        osr, error = await read_replay(osr_path, file_name)
+        if error:
+            yield event.plain_result(error)
             return
 
         osu_path, _osu_name = await download_file_by_id(CACHE_DIR, bid)
         osu = await asyncio.to_thread(osu_file, osu_path)
         await asyncio.to_thread(osu.process)
-        if osu.status == "NotMania":
-            yield event.plain_result("该谱面不是 Mania 模式。")
-            return
-        if osu.status == "init":
-            yield event.plain_result("谱面尚未process。")
+        error = validate_chart_status(osu)
+        if error:
+            yield event.plain_result(error)
             return
 
         yield event.plain_result("已收到文件，请稍候...")
         output_path = await asyncio.to_thread(plot_func, osr, osu, str(CACHE_DIR))
         yield event.chain_result([Image.fromFileSystem(output_path)])
-    except Exception as e:
-        logger.exception("处理回放时出错")
-        yield event.plain_result(f"处理过程中发生错误：{type(e).__name__}: {e}")
+    except ManiaMapAnalyserError as exc:
+        yield event.plain_result(str(exc))
+    except Exception as exc:
+        logger.warning("回放分析图生成失败: %s", type(exc).__name__)
+        yield event.plain_result("分析图生成失败，请核对谱面版本或稍后重试。")
     finally:
         if osu_path and Path(osu_path).exists():
             asyncio.create_task(cleanup_temp_file(Path(osu_path)))

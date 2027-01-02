@@ -469,6 +469,51 @@ def _release_judgement_from_windows(release_delta: float, windows: list[Any], mi
     return min(j, max(0, miss_index if miss_index >= len(windows) else len(windows) - 1))
 
 
+def grade_and_lamps(
+    ruleset_data: dict[str, Any],
+    judgement_counts: list[int],
+    combo_breaks: int,
+    accuracy_fraction: float,
+) -> dict[str, Any]:
+    """Use one set of judgements for both recalculated and replay-header scores."""
+    superset = _ruleset_uses_superset_constructs(ruleset_data)
+    lamps_config = ruleset_data.get("Lamps") if isinstance(ruleset_data.get("Lamps"), list) else []
+    grades_config = ruleset_data.get("Grades") if isinstance(ruleset_data.get("Grades"), list) else []
+
+    lamps: dict[str, bool] = {}
+    lamp_name = ""
+    lamp_index = -1
+    grade_name = ""
+    grade_threshold = 0.0
+    grade_index = -1
+
+    if superset:
+        lamps, lamp_name = _evaluate_lamps(lamps_config, judgement_counts, combo_breaks, accuracy_fraction)
+        grade_name, grade_threshold = _pick_grade(grades_config, accuracy_fraction, judgement_counts, combo_breaks)
+    else:
+        lamp_index = _lamp_calculate(lamps_config, judgement_counts, combo_breaks)
+        grade_index = _grade_calculate(grades_config, accuracy_fraction)
+        if 0 <= lamp_index < len(lamps_config) and isinstance(lamps_config[lamp_index], dict):
+            lamp_name = str(lamps_config[lamp_index].get("Name", "")).strip()
+        for idx, lamp in enumerate(lamps_config):
+            if isinstance(lamp, dict):
+                lamps[str(lamp.get("Name", "")).strip()] = idx <= lamp_index
+        if 0 <= grade_index < len(grades_config) and isinstance(grades_config[grade_index], dict):
+            grade_name = str(grades_config[grade_index].get("Name", "")).strip()
+            grade_threshold = _to_float(grades_config[grade_index].get("Accuracy", 0.0), 0.0)
+
+    return {
+        "lamps": lamps,
+        "lamp": lamp_name,
+        "lamp_index": lamp_index,
+        "grade": {
+            "name": grade_name,
+            "accuracy_threshold": grade_threshold,
+        },
+        "grade_index": grade_index,
+    }
+
+
 def get_score_result(
     ruleset: "ruleset_file",
     match_result: dict,
@@ -508,8 +553,6 @@ def get_score_result(
 
         note_count = _to_int(match_result.get("note_count", 0), 0)
         press_count = _to_int(match_result.get("press_count", 0), 0)
-
-        superset = _ruleset_uses_superset_constructs(ruleset_data)
 
         accuracy_config = ruleset_data.get("Accuracy") if isinstance(ruleset_data.get("Accuracy"), dict) else {}
         points_array: list[float] = []
@@ -771,31 +814,6 @@ def get_score_result(
 
         accuracy_fraction = 1.0 if max_points == 0.0 else points_sum / max_points
 
-        lamps_config = ruleset_data.get("Lamps") if isinstance(ruleset_data.get("Lamps"), list) else []
-        grades_config = ruleset_data.get("Grades") if isinstance(ruleset_data.get("Grades"), list) else []
-
-        lamps: dict[str, bool] = {}
-        lamp_name = ""
-        lamp_index = -1
-        grade_name = ""
-        grade_threshold = 0.0
-        grade_index = -1
-
-        if superset:
-            lamps, lamp_name = _evaluate_lamps(lamps_config, judgement_counts, combo_breaks, accuracy_fraction)
-            grade_name, grade_threshold = _pick_grade(grades_config, accuracy_fraction, judgement_counts, combo_breaks)
-        else:
-            lamp_index = _lamp_calculate(lamps_config, judgement_counts, combo_breaks)
-            grade_index = _grade_calculate(grades_config, accuracy_fraction)
-            if 0 <= lamp_index < len(lamps_config) and isinstance(lamps_config[lamp_index], dict):
-                lamp_name = str(lamps_config[lamp_index].get("Name", "")).strip()
-            for idx, lamp in enumerate(lamps_config):
-                if isinstance(lamp, dict):
-                    lamps[str(lamp.get("Name", "")).strip()] = idx <= lamp_index
-            if 0 <= grade_index < len(grades_config) and isinstance(grades_config[grade_index], dict):
-                grade_name = str(grades_config[grade_index].get("Name", "")).strip()
-                grade_threshold = _to_float(grades_config[grade_index].get("Accuracy", 0.0), 0.0)
-
         return {
             "status": "OK",
             "error": None,
@@ -817,14 +835,7 @@ def get_score_result(
                 "best_combo": best_combo,
                 "combo_breaks": combo_breaks,
             },
-            "lamps": lamps,
-            "lamp": lamp_name,
-            "lamp_index": lamp_index,
-            "grade": {
-                "name": grade_name,
-                "accuracy_threshold": grade_threshold,
-            },
-            "grade_index": grade_index,
+            **grade_and_lamps(ruleset_data, judgement_counts, combo_breaks, accuracy_fraction),
             "meta": {
                 "speed_factor": _to_float(match_result.get("meta", {}).get("speed_factor", 1.0), 1.0),
                 "scale_applied": bool(match_result.get("meta", {}).get("scale_applied", False)),

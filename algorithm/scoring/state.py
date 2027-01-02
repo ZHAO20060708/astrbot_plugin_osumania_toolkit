@@ -4,12 +4,14 @@ from __future__ import annotations
 import asyncio
 import os
 from pathlib import Path
+from uuid import uuid4
 from typing import Any
 
 from ..conversion import convert_mc_to_osu, convert_mr_to_osr
 from ..utils import is_mc_file
 from ...api.download import download_file, get_file_url
 from ...api.osu import download_file_by_id
+from ...astrbot_service.errors import ManiaMapAnalyserError
 from ...file.cleanup import cleanup_paths
 from ...file.path import safe_filename
 from ...parser.mr_file_parser import mr_file
@@ -52,11 +54,11 @@ async def load_replay_from_file_seg(bot: Any, file_seg: Any, state: dict[str, An
     if not (lower_name.endswith(".osr") or lower_name.endswith(".mr")):
         return "请发送 .osr 或 .mr 回放文件。"
 
-    replay_path = cache_dir / safe_filename(file_name)
+    replay_path = cache_dir / f"{uuid4().hex}_{safe_filename(file_name)}"
     try:
         await download_file(file_url, replay_path)
-    except Exception as exc:
-        return f"回放文件下载失败：{exc}"
+    except Exception:
+        return "回放文件下载失败，请重新上传。"
 
     # 即使后续解析失败，也保留路径用于统一清理。
     state["replay_path"] = replay_path
@@ -81,8 +83,9 @@ async def load_replay_from_file_seg(bot: Any, file_seg: Any, state: dict[str, An
         return err
 
     replay_obj = convert_mr_to_osr(mr_obj)
-    if replay_obj.status in {"NotMania", "tooFewKeys"}:
-        return "该 mr 回放有效轨道数量不足或并非 Mania 数据，无法计算。"
+    err = validate_replay_status("osr", osr_obj=replay_obj)
+    if err:
+        return err
 
     state["replay_kind"] = "mr"
     state["mr_obj"] = mr_obj
@@ -104,11 +107,11 @@ async def load_chart_from_file_seg(bot: Any, file_seg: Any, state: dict[str, Any
     if not (lower_name.endswith(".osu") or lower_name.endswith(".mc")):
         return "请发送 .osu 或 .mc 谱面文件。"
 
-    downloaded_path = cache_dir / safe_filename(file_name)
+    downloaded_path = cache_dir / f"{uuid4().hex}_{safe_filename(file_name)}"
     try:
         await download_file(file_url, downloaded_path)
-    except Exception as exc:
-        return f"谱面文件下载失败：{exc}"
+    except Exception:
+        return "谱面文件下载失败，请重新上传。"
 
     # 即使后续解析失败，也保留路径用于统一清理。
     state["downloaded_chart_path"] = downloaded_path
@@ -122,12 +125,13 @@ async def load_chart_from_file_seg(bot: Any, file_seg: Any, state: dict[str, Any
             return "无效的 .mc 文件，或不是支持的 key 模式谱面。"
         try:
             converted_path = Path(
-                await asyncio.to_thread(convert_mc_to_osu, str(downloaded_path), str(cache_dir))
+                await asyncio.to_thread(convert_mc_to_osu, str(downloaded_path), str(cache_dir), unique=True)
             )
-        except Exception as exc:
-            return f".mc 转换失败: {exc}"
+        except Exception:
+            return ".mc 转换失败，请检查谱面格式。"
         chart_path = converted_path
-        file_name = converted_path.name
+        file_name = Path(file_name).with_suffix(".osu").name
+        state["converted_chart_path"] = converted_path
 
     osu_obj = osu_file(str(chart_path))
     await asyncio.to_thread(osu_obj.process)
@@ -150,9 +154,12 @@ async def load_chart_from_bid(state: dict[str, Any], cache_dir: Path) -> str | N
 
     try:
         osu_path, osu_name = await download_file_by_id(cache_dir, int(bid))
-    except Exception as exc:
-        return f"通过 bid 下载谱面失败: {exc}"
+    except ManiaMapAnalyserError as exc:
+        return str(exc)
+    except Exception:
+        return "下载谱面失败，请稍后重试。"
 
+    state["downloaded_chart_path"] = osu_path
     osu_obj = osu_file(str(osu_path))
     await asyncio.to_thread(osu_obj.process)
     err = validate_chart_status(osu_obj)
@@ -305,13 +312,24 @@ async def load_replay_from_path(replay_path, file_name: str, state: dict, cache_
     if err:
         return err
     replay_obj = convert_mr_to_osr(mr_obj)
-    if replay_obj.status in {"NotMania", "tooFewKeys"}:
-        return "该 mr 回放有效轨道数量不足或并非 Mania 数据，无法计算。"
+    err = validate_replay_status("osr", osr_obj=replay_obj)
+    if err:
+        return err
     state["replay_kind"] = "mr"
     state["mr_obj"] = mr_obj
     state["osr_obj"] = replay_obj
     state["replay_name"] = file_name
     return None
+
+
+async def read_replay(path: Path, file_name: str) -> tuple[osr_file | None, str | None]:
+    """Share cvtscore's validated loader with the analysis and plotting commands."""
+    state = {}
+    try:
+        error = await load_replay_from_path(path, file_name, state, path.parent)
+    except Exception:
+        return None, "回放读取失败，请检查文件并重新上传。"
+    return state.get("osr_obj"), error
 
 
 async def load_chart_from_path(chart_path, file_name: str, state: dict, cache_dir) -> str | None:
@@ -330,12 +348,13 @@ async def load_chart_from_path(chart_path, file_name: str, state: dict, cache_di
             return "无效的 .mc 文件，或不是支持的 key 模式谱面。"
         try:
             converted_path = Path(
-                await asyncio.to_thread(convert_mc_to_osu, str(downloaded_path), str(cache_dir))
+                await asyncio.to_thread(convert_mc_to_osu, str(downloaded_path), str(cache_dir), unique=True)
             )
-        except Exception as exc:
-            return f".mc 转换失败: {exc}"
+        except Exception:
+            return ".mc 转换失败，请检查谱面格式。"
         resolved_path = converted_path
-        file_name = converted_path.name
+        file_name = Path(file_name).with_suffix(".osu").name
+        state["converted_chart_path"] = converted_path
 
     osu_obj = osu_file(str(resolved_path))
     await asyncio.to_thread(osu_obj.process)

@@ -15,16 +15,8 @@ from astrbot.api.message_components import Image
 
 from ..file.cache import CACHE_DIR
 from ..file.cleanup import cleanup_temp_file
-from ..parser.osr_file_parser import osr_file
-from ..parser.mr_file_parser import mr_file
-from ..algorithm.conversion import convert_mr_to_osr
+from ..algorithm.scoring.state import read_replay
 from ..helpers import get_attached_file
-
-_STATUS_ERRORS = {
-    "NotMania": "该回放不是 Mania 模式。",
-    "tooFewKeys": "有效轨道数量过少，无法分析。",
-    "init": "回放尚未process。",
-}
 
 
 async def _run_replay_viz(event: AstrMessageEvent, plot_func, *, allow_mr: bool):
@@ -39,26 +31,19 @@ async def _run_replay_viz(event: AstrMessageEvent, plot_func, *, allow_mr: bool)
         return
 
     file_path, file_name = found
-    yield event.plain_result(f"已收到文件：{file_name}，请稍候...")
+    data, error = await read_replay(file_path, file_name)
+    if error:
+        yield event.plain_result(error)
+        return
 
+    yield event.plain_result(f"已收到文件：{file_name}，请稍候...")
     output_path = None
     try:
-        if file_name.lower().endswith(".mr"):
-            mr_obj = await asyncio.to_thread(mr_file, file_path)
-            data = await asyncio.to_thread(convert_mr_to_osr, mr_obj)
-        else:
-            data = await asyncio.to_thread(osr_file, file_path)
-            await asyncio.to_thread(data.process)
-
-        if data.status in _STATUS_ERRORS:
-            yield event.plain_result(_STATUS_ERRORS[data.status])
-            return
-
         output_path = await asyncio.to_thread(plot_func, data, str(CACHE_DIR))
         yield event.chain_result([Image.fromFileSystem(output_path)])
-    except Exception as e:
-        logger.exception("处理回放时出错")
-        yield event.plain_result(f"处理过程中发生错误：{type(e).__name__}: {e}")
+    except Exception as exc:
+        logger.warning("回放图生成失败: %s", type(exc).__name__)
+        yield event.plain_result("回放图生成失败，请检查回放或稍后重试。")
     finally:
         if output_path and Path(output_path).exists():
             asyncio.create_task(cleanup_temp_file(Path(output_path)))

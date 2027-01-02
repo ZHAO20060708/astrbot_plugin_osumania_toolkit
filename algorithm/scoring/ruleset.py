@@ -301,6 +301,31 @@ def resolve_target_ruleset(spec_text: str) -> tuple[Optional[ruleset_file], Opti
     return rs, info, None
 
 
+def source_od(osu_obj: osu_file) -> float:
+    """An explicit OD0 is valid in conversions, visualisations and detection."""
+    value = getattr(osu_obj, "od", None)
+    return float(8.0 if value is None else value)
+
+
+def has_scorev2_mod(osr_obj: Optional[osr_file]) -> bool:
+    if int(getattr(osr_obj, "mod", 0) or 0) & _SCOREV2_MOD_BIT:
+        return True
+    mods = getattr(osr_obj, "mods", [])
+    return isinstance(mods, list) and any(str(m).lower() == "scorev2" for m in mods)
+
+
+def build_default_rulesets(
+    osu_obj: Optional[osu_file], osr_obj: Optional[osr_file]
+) -> list[ruleset_file]:
+    """Try the replay's native rules first and the other osu! rules as fallback."""
+    if osu_obj is None:
+        return []
+    order = ("osu-sv2", "osu") if has_scorev2_mod(osr_obj) else ("osu", "osu-sv2")
+    od = source_od(osu_obj)
+    choices = [ruleset_file(("template", name, od)) for name in order]
+    return [r for r in choices if r.status == "OK"]
+
+
 def detect_source_ruleset(
     *,
     replay_kind: str,
@@ -312,13 +337,8 @@ def detect_source_ruleset(
     replay_kind_lower = replay_kind.lower()
 
     if replay_kind_lower == "osr":
-        od_value = float(getattr(osu_obj, "od", 8.0) or 8.0)
-
-        mod_value = int(getattr(osr_obj, "mod", 0) or 0)
-        mods = getattr(osr_obj, "mods", [])
-        has_sv2_mod = bool(mod_value & _SCOREV2_MOD_BIT)
-        if not has_sv2_mod and isinstance(mods, list):
-            has_sv2_mod = any(str(m).lower() == "scorev2" for m in mods)
+        od_value = source_od(osu_obj)
+        has_sv2_mod = has_scorev2_mod(osr_obj)
 
         if force_sv2 is True:
             use_sv2 = True

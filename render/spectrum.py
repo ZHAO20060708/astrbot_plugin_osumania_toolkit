@@ -1,17 +1,12 @@
-import re
 import os
-import numpy as np
-import matplotlib
-matplotlib.use('Agg')
 
-from matplotlib import pyplot as plt
+import numpy as np
+from matplotlib.figure import Figure
 from scipy.fft import fft, fftfreq
 
-plt.rcParams['axes.unicode_minus'] = False
-
 from ..parser.osr_file_parser import osr_file
+from .utils import safe_plot, save_plot
 
-from .utils import safe_plot
 
 @safe_plot
 def plot_spectrum(osr_obj: osr_file, output_dir: str) -> str:
@@ -49,19 +44,15 @@ def plot_spectrum(osr_obj: osr_file, output_dir: str) -> str:
     amplitude = 2.0/n * np.abs(yf[0:n//2])
 
     # 绘图
-    plt.figure(figsize=(10, 6))
-    plt.plot(xf, amplitude, color='darkgreen', linewidth=1)
-    plt.fill_between(xf, amplitude, alpha=0.15, color='green')
-    plt.title(f"Pulse Spectrum\nPlayer: {player_name} | File: {file_basename} | SampleRate: {sample_rate:.0f} Hz",
+    fig = Figure(figsize=(10, 6))
+    ax = fig.subplots()
+    ax.plot(xf, amplitude, color='darkgreen', linewidth=1)
+    ax.fill_between(xf, amplitude, alpha=0.15, color='green')
+    ax.set_title(f"Pulse Spectrum\nPlayer: {player_name} | File: {file_basename} | SampleRate: {sample_rate:.0f} Hz",
               fontweight='bold', fontsize=12)
-    plt.xlabel("Frequency (Hz)")
-    plt.ylabel("Amplitude")
-    plt.xlim(0, 500)
-    plt.grid(True, alpha=0.3)
+    ax.set_xlabel("Frequency (Hz)")
+    ax.set_ylabel("Amplitude")
+    ax.set_xlim(0, 500)
+    ax.grid(True, alpha=0.3)
 
-    safe_base = re.sub(r'[\\/*?:"<>|]', '_', file_basename)
-    output_path = os.path.join(output_dir, safe_base + "_spectrum.png")
-    plt.tight_layout()
-    plt.savefig(output_path)
-    plt.close()
-    return output_path
+    return save_plot(fig, output_dir, "spectrum")

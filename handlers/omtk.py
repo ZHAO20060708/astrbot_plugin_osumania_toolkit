@@ -34,11 +34,28 @@ def _render_runtime_values(text: str) -> str:
     )
 
 
+def _active(plugin, event, name: str):
+    name = "astrbot_plugin_" + name
+    allowed = getattr(event, "plugins_name", None)
+    if allowed is not None and "*" not in allowed and name not in allowed:
+        return None
+    lookup = getattr(getattr(plugin, "context", None), "get_registered_star", None)
+    meta = lookup(name) if lookup else None
+    if not getattr(meta, "activated", False) or not getattr(meta, "initialized", True):
+        return None
+    return getattr(meta, "star_cls", None)
+
+
 async def run_omtk(plugin, event: AstrMessageEvent):
     parts = _strip_command(event.message_str)
 
     if len(parts) == 0:
-        yield event.plain_result(omtk_help_data.main_menu_text)
+        menu = omtk_help_data.main_menu_text
+        if _active(plugin, event, "mania_hub"):
+            menu += "\n/omtk 玩家查询 · 绑定、资料、成绩、雷达和段位"
+        if _active(plugin, event, "osu_help"):
+            menu += "\n/omtk 推荐插件 · 查看当前可用的 osu! 命令"
+        yield event.plain_result(menu)
         return
     if len(parts) > 2:
         yield event.plain_result("请检查命令格式后重试。")
@@ -46,6 +63,25 @@ async def run_omtk(plugin, event: AstrMessageEvent):
 
     cmd_name = parts[0].lower()
     cmd_name = omtk_help_data.command_aliases.get(cmd_name, cmd_name)
+
+    if cmd_name == "玩家查询":
+        hub = _active(plugin, event, "mania_hub")
+        if hub:
+            yield event.plain_result(getattr(hub, "player_help", "玩家查询：/maniahelp"))
+        else:
+            yield event.plain_result("当前会话尚未启用玩家查询。")
+        return
+    if cmd_name == "推荐插件":
+        if _active(plugin, event, "osu_help"):
+            yield event.plain_result("发送 /osuhelp 或 /osu帮助，查看当前可用的 osu! 插件和示例。")
+        else:
+            yield event.plain_result("当前会话尚未启用统一帮助。")
+        return
+    if cmd_name == "ma":
+        from .mania_map import HELP_TEXT
+
+        yield event.plain_result(HELP_TEXT if parts[1:] in ([], ["1"]) else "无效的页码。")
+        return
 
     matched: list[tuple[str, str]] = []
     for cmd_type, type_name, page, total_pages, text in omtk_help_data.help_text:

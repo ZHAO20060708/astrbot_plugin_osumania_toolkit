@@ -7,6 +7,7 @@ degree; with a value it rewrites the skin to that degree (optionally in Lazer mo
 from __future__ import annotations
 
 import asyncio
+import uuid
 from pathlib import Path
 
 from astrbot.api import logger
@@ -39,7 +40,7 @@ async def run_percy(plugin, event: AstrMessageEvent):
 
     src_path, file_name = found
     mode_text = "Lazer)约" if lzr_flag else "Stable)"
-    output_path = CACHE_DIR / f"processed_{safe_filename(file_name)}"
+    output_path = CACHE_DIR / f"processed_{uuid.uuid4().hex}_{safe_filename(file_name)}"
 
     try:
         if d is None:
@@ -56,8 +57,8 @@ async def run_percy(plugin, event: AstrMessageEvent):
     except LNImageError as e:
         yield event.plain_result(f"图片结构不正确：{str(e)}")
     except Exception as e:
-        logger.exception("percy 处理失败")
-        yield event.plain_result(f"处理过程中发生错误: {str(e)}")
+        logger.warning("percy 处理失败: %s", type(e).__name__)
+        yield event.plain_result("图片处理失败，请检查 PNG 是否完整后重试。")
     finally:
         if output_path and Path(output_path).exists():
             asyncio.create_task(cleanup_temp_file(Path(output_path)))

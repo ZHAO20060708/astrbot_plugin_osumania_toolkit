@@ -81,7 +81,7 @@ async def run_mapview(plugin, event: AstrMessageEvent):
                                 await asyncio.to_thread(
                                     convert_mc_to_osu,
                                     str(chart_path),
-                                    str(CACHE_DIR),
+                                    str(CACHE_DIR), unique=True,
                                 )
                             )
                             render_path = converted_path

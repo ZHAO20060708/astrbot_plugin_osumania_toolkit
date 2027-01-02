@@ -14,9 +14,8 @@ structure: .osz/.mcz -> batch, .osu/.mc -> single card.
 from __future__ import annotations
 
 import asyncio
-import os
 import shutil
-import time
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -34,7 +33,7 @@ from ..algorithm.pattern import (
 )
 from ..algorithm.pattern.card import build_pattern_card_data
 from ..algorithm.utils import (
-    extract_zip_file,
+    extract_chart_batch,
     is_mc_file,
     parse_cmd,
     resolve_meta_data,
@@ -61,15 +60,17 @@ def _is_detail_mode(cmd_text: str) -> bool:
     return bool(tokens & {"-d", "-detail", "--detail"})
 
 
-async def _analyze_single_chart(chart_file: Path, file_name: str, rate: float) -> _Row:
+async def _analyze_single_chart(
+    chart_file: Path, file_name: str, rate: float, cache_dir: Path = CACHE_DIR,
+) -> _Row:
     target_file = chart_file
     target_name = file_name
     if is_mc_file(str(target_file)):
         osu_file_path = await asyncio.to_thread(
-            convert_mc_to_osu, str(target_file), str(CACHE_DIR)
+            convert_mc_to_osu, str(target_file), str(cache_dir), unique=True
         )
         target_file = Path(osu_file_path)
-        target_name = os.path.basename(osu_file_path)
+        target_name = Path(file_name).with_suffix(".osu").name
 
     report = await analyze_pattern_file(str(target_file), rate=rate)
     meta_data = resolve_meta_data(target_file, target_name)
@@ -81,27 +82,26 @@ async def _analyze_single_chart(chart_file: Path, file_name: str, rate: float) -
 
 
 async def _analyze_zip(zip_file: Path, rate: float) -> tuple[list[_Row], int]:
-    temp_dir = CACHE_DIR / f"pattern_batch_{int(time.time())}_{os.getpid()}"
-    temp_dir.mkdir(parents=True, exist_ok=True)
+    temp_dir = Path(tempfile.mkdtemp(prefix="pattern_batch_", dir=CACHE_DIR))
     try:
         try:
-            chart_files = await asyncio.to_thread(extract_zip_file, zip_file, temp_dir)
+            chart_files, total = await asyncio.to_thread(
+                extract_chart_batch, zip_file, temp_dir,
+                max_charts=_config.batch_max_charts,
+            )
         except Exception as e:
             return [_Row(zip_file.name, f"图包分析失败 - {e}", None)], 0
         if not chart_files:
             return [_Row(zip_file.name, "图包中没有可分析的谱面文件。", None)], 0
 
-        total = len(chart_files)
-        max_charts = _config.batch_max_charts
-        if max_charts > 0 and total > max_charts:
-            chart_files = chart_files[:max_charts]
-
         results: list[_Row] = []
         errors: list[str] = []
+        if total > len(chart_files):
+            errors.append(f"图包包含 {total} 个谱面，按上限只分析前 {len(chart_files)} 个。")
         for chart_file in chart_files:
             try:
                 results.append(
-                    await _analyze_single_chart(chart_file, chart_file.name, rate)
+                    await _analyze_single_chart(chart_file, chart_file.name, rate, temp_dir)
                 )
                 await asyncio.sleep(0)
             except PatternNotManiaError:

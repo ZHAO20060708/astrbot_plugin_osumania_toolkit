@@ -1,16 +1,9 @@
-import re
-import os
-import matplotlib
-matplotlib.use('Agg')
-
-from matplotlib import pyplot as plt
-
-plt.rcParams['axes.unicode_minus'] = False
+from matplotlib.figure import Figure
 
 from ..parser.osr_file_parser import osr_file
 from ..parser.osu_file_parser import osu_file
+from .utils import match_for_visualization, safe_plot, save_plot
 
-from .utils import safe_plot, match_for_visualization
 
 @safe_plot
 def plot_scatter(osr_obj: osr_file, osu_obj: osu_file, output_dir: str) -> str:
@@ -33,18 +26,13 @@ def plot_scatter(osr_obj: osr_file, osu_obj: osu_file, output_dir: str) -> str:
     press_times = [pair[2] for pair in matched_pairs] # 按下时间
     deltas = [press - note for note, press in zip(note_times, press_times)]
 
-    plt.figure(figsize=(12, 6))
-    plt.scatter(note_times, deltas, s=1, alpha=0.5, c='blue')
-    plt.axhline(y=0, color='red', linestyle='--', linewidth=0.5)
-    plt.xlabel('Time (ms)')
-    plt.ylabel('Delta_t (ms)')
-    plt.title(f'Delta_t scatter - {osr_obj.player_name}')
-    plt.grid(alpha=0.3)
+    fig = Figure(figsize=(12, 6))
+    ax = fig.subplots()
+    ax.scatter(note_times, deltas, s=1, alpha=0.5, c='blue')
+    ax.axhline(y=0, color='red', linestyle='--', linewidth=0.5)
+    ax.set_xlabel('Time (ms)')
+    ax.set_ylabel('Delta_t (ms)')
+    ax.set_title(f'Delta_t scatter - {osr_obj.player_name}')
+    ax.grid(alpha=0.3)
 
-    safe_base = os.path.basename(osr_obj.file_path).replace('.osr', '')
-    safe_base = re.sub(r'[\\/*?:"<>|]', '_', safe_base)
-    output_path = os.path.join(output_dir, safe_base + "_delta_scatter.png")
-    plt.tight_layout()
-    plt.savefig(output_path)
-    plt.close()
-    return output_path
+    return save_plot(fig, output_dir, "delta_scatter")

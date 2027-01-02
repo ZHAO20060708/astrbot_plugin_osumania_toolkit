@@ -1,9 +1,9 @@
 from __future__ import annotations
 
 import asyncio
-import os
+import platform
 import shutil
-import time
+import tempfile
 from pathlib import Path
 from typing import Any
 from ...config import get_plugin_config
@@ -11,7 +11,7 @@ from ...config import get_plugin_config
 from ...parser.osu_file_parser import osu_file
 from ..conversion import convert_mc_to_osu
 from ..pattern import analyze_pattern_file
-from ..utils import extract_zip_file, is_mc_file, resolve_meta_data
+from ..utils import extract_chart_batch, is_mc_file, resolve_meta_data
 from .calc import OfficialRunnerError, compute_difficulties
 from ...data import sr_color
 from ...config import Config
@@ -126,10 +126,10 @@ async def analyze_ett_chart(
         osu_file_path = await asyncio.to_thread(
             convert_mc_to_osu,
             str(target_file),
-            str(cache_dir),
+            str(cache_dir), unique=True,
         )
         target_file = Path(osu_file_path)
-        target_name = os.path.basename(osu_file_path)
+        target_name = Path(file_name).with_suffix(".osu").name
 
     chart = osu_file(str(target_file))
     await asyncio.to_thread(chart.process)
@@ -164,10 +164,15 @@ async def analyze_ett_chart(
 
     meta_data = resolve_meta_data(target_file, target_name)
 
+    goal_text = f"{score_goal * 100:g}%"
+    # The bundled ARM64 MinaCalc v0.75.1 caps SSR at 0.965 internally.
+    if platform.machine().lower() in {"arm64", "aarch64"} and score_goal > .965:
+        goal_text += " → 96.5%"
     meta_lines = [
         f"LN%: {ln_ratio:.2%}",
         f"Rate: x{_format_rate(speed_rate)}",
         f"Keys: {keycount}K",
+        f"Goal: {goal_text}",
     ]
 
     overall = float(values.get("Overall", 0.0))
@@ -203,15 +208,17 @@ async def analyze_ett_zip(
     score_goal: float = DEFAULT_SCORE_GOAL,
     max_charts: int | None = None,
 ) -> tuple[list[dict[str, Any]], list[str], int]:
-    temp_dir = cache_dir / f"ett_batch_{int(time.time())}_{os.getpid()}"
-    temp_dir.mkdir(parents=True, exist_ok=True)
+    temp_dir = Path(tempfile.mkdtemp(prefix="ett_batch_", dir=cache_dir))
 
     results: list[dict[str, Any]] = []
     errors: list[str] = []
 
     try:
         try:
-            chart_files = await asyncio.to_thread(extract_zip_file, zip_file, temp_dir)
+            chart_files, total = await asyncio.to_thread(
+                extract_chart_batch, zip_file, temp_dir,
+                max_charts=config.batch_max_charts if max_charts is None else max_charts,
+            )
         except Exception as e:
             errors.append(f"图包分析失败 - {e}")
             return results, errors, 0
@@ -220,15 +227,8 @@ async def analyze_ett_zip(
             errors.append("图包中没有可分析的谱面文件。")
             return results, errors, 0
 
-        total = len(chart_files)
-        
-        max_charts = (
-            max_charts
-            if max_charts is not None
-            else config.batch_max_charts
-        )
-        if max_charts > 0 and total > max_charts:
-            chart_files = chart_files[:max_charts]
+        if total > len(chart_files):
+            errors.append(f"图包包含 {total} 个谱面，按上限只分析前 {len(chart_files)} 个。")
 
         for chart_file in chart_files:
             try:

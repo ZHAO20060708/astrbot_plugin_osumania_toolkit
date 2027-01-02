@@ -1,17 +1,12 @@
-import re
 import os
+
 import numpy as np
-import matplotlib
-matplotlib.use('Agg')
-
-from matplotlib import pyplot as plt
 from matplotlib import colors
-
-plt.rcParams['axes.unicode_minus'] = False
+from matplotlib.figure import Figure
 
 from ..parser.osr_file_parser import osr_file
+from .utils import safe_plot, save_plot
 
-from .utils import safe_plot
 
 @safe_plot
 def plot_pressingtime(osr_obj: osr_file, output_dir: str) -> str:
@@ -64,11 +59,12 @@ def plot_pressingtime(osr_obj: osr_file, output_dir: str) -> str:
     if keyc == 0:
         raise ValueError("无有效轨道")
 
-    plt.figure()
+    fig = Figure()
+    ax = fig.subplots()
     for i in range(keyc):
         rgb = colors.hsv_to_rgb((i / keyc, 1, 1)) * 255
         color = "#{:02x}{:02x}{:02x}".format(int(rgb[0]), int(rgb[1]), int(rgb[2]))
-        plt.plot(basetime[i], presstime[i], label=f'key {i+1}', color=color)
+        ax.plot(basetime[i], presstime[i], label=f'key {i+1}', color=color)
 
     presscount = f'320={gekis}, 300={n300}\n200={katus}, 100={n100}\n50={n50}, 0={misses}'
 
@@ -85,23 +81,17 @@ def plot_pressingtime(osr_obj: osr_file, output_dir: str) -> str:
         else:
             display_mod = mod_str.replace("|", "\n")
 
-    plt.grid()
-    plt.xticks(fontsize=15)
-    plt.yticks(fontsize=15)
-    plt.xlim(0, 160)
-    plt.xlabel('pressing time (ms)', fontsize=15)
-    plt.ylabel('count', fontsize=15)
-    plt.legend(shadow=True, fontsize=10, ncol=2)
-    plt.text(0.5, 0.5,
+    ax.grid()
+    ax.tick_params(axis="both", labelsize=15)
+    ax.set_xlim(0, 160)
+    ax.set_xlabel('pressing time (ms)', fontsize=15)
+    ax.set_ylabel('count', fontsize=15)
+    ax.legend(shadow=True, fontsize=10, ncol=2)
+    ax.text(0.5, 0.5,
              display_mod +
              f"\nscores={score}\naccuracy={round(acc,2)}%\nRatio={ratio:.2f}" if ratio != 0 else "Inf",
              va='bottom', ha='left')
-    plt.text(159.5, 0.5, presscount + f"\nRI={corrector:.2f}", ha='right', va='bottom')
-    plt.title(f"{file_basename}\n,{player_name},{timestamp}")
+    ax.text(159.5, 0.5, presscount + f"\nRI={corrector:.2f}", ha='right', va='bottom')
+    ax.set_title(f"{file_basename}\n,{player_name},{timestamp}")
 
-    safe_base = re.sub(r'[\\/*?:"<>|]', '_', file_basename)
-    output_path = os.path.join(output_dir, safe_base + "_duration.png")
-    plt.tight_layout()
-    plt.savefig(output_path)
-    plt.close()
-    return output_path
+    return save_plot(fig, output_dir, "duration")

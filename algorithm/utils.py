@@ -4,7 +4,6 @@ import os
 import re
 import shutil
 
-from astrbot.api import logger
 from pathlib import Path
 
 from ..parser.osu_file_parser import osu_file
@@ -31,6 +30,8 @@ def parse_bid_or_url(part: str) -> tuple[int | None, str | None]:
     # 支持 b<bid>
     if token.lower().startswith("b") and len(token) > 1:
         try:
+            if not token[1:].isdecimal() or int(token[1:]) <= 0:
+                raise ValueError
             return int(token[1:]), None
         except ValueError:
             return None, f"无效的谱面ID: {token[1:]}"
@@ -67,162 +68,130 @@ async def send_forward_text_messages(
             # 原有的回退逻辑
             pass
 
-def extract_zip_file(zip_path: Path, extract_dir: Path) -> list[Path]:
-    """解压zip文件并返回所有.osu和.mc文件的路径列表"""
-    extracted_files = []
-    name_counter: dict[str, int] = {}
-    
-    with zipfile.ZipFile(zip_path, 'r') as zip_ref:
-        infos = zip_ref.infolist()
-        chart_infos = [i for i in infos if i.filename.lower().endswith(('.osu', '.mc'))]
-        
-        if not chart_infos:
-            raise ValueError("压缩包中没有找到.osu或.mc文件")
-        
-        for info in chart_infos:
-            arc_name = info.filename.replace('\\', '/')
-            base_name = os.path.basename(arc_name)
-            if not base_name:
-                continue
+_MAX_EXPANDED_BYTES = 256 * 1024 * 1024
 
-            stem, suffix = os.path.splitext(base_name)
-            index = name_counter.get(base_name, 0)
-            name_counter[base_name] = index + 1
-            safe_name = base_name if index == 0 else f"{stem}_{index}{suffix}"
-            target_path = extract_dir / safe_name
 
-            with zip_ref.open(info, 'r') as src, open(target_path, 'wb') as dst:
+def extract_chart_batch(
+    zip_path: Path, extract_dir: Path, *, max_charts: int,
+    max_bytes: int = _MAX_EXPANDED_BYTES,
+) -> tuple[list[Path], int]:
+    """Select in archive order and budget before writing. Retain the original total."""
+    paths = []
+    used = set()
+    with zipfile.ZipFile(zip_path) as archive:
+        charts = [
+            info for info in archive.infolist()
+            if not info.is_dir() and info.filename.lower().endswith((".osu", ".mc"))
+        ]
+        total = len(charts)
+        if not total:
+            raise ValueError("压缩包中没有找到 .osu 或 .mc 文件。")
+        selected = charts[:max_charts] if max_charts > 0 else charts
+        if sum(info.file_size for info in selected) > max_bytes:
+            raise ValueError(f"谱面展开总大小超过 {max_bytes / 1024**2:g} MB 限制。")
+        for info in selected:
+            base = info.filename.replace("\\", "/").rsplit("/", 1)[-1]
+            stem, suffix = os.path.splitext(base)
+            name = base
+            index = 0
+            while name.casefold() in used or (extract_dir / name).exists():
+                index += 1
+                name = f"{stem}_{index}{suffix}"
+            used.add(name.casefold())
+            target = extract_dir / name
+            with archive.open(info) as src, target.open("xb") as dst:
                 shutil.copyfileobj(src, dst)
-            extracted_files.append(target_path)
+            paths.append(target)
+    return paths, total
 
-    if not extracted_files:
-        raise ValueError("压缩包中没有有效的谱面文件")
-    
-    return extracted_files
+
+def extract_zip_file(zip_path: Path, extract_dir: Path) -> list[Path]:
+    """Compatibility API for callers that need all charts and no count."""
+    return extract_chart_batch(zip_path, extract_dir, max_charts=0)[0]
+
 
 def parse_cmd(cmd_text: str):
-    # 辅助变量
-    cmd_parts = cmd_text.split()
-    parsed_mods = []
-    err_msg = []
-    mod_display = "NM"  # 用于显示模组的字符串
-
-    # 命令参数
-    speed_rate = 1.0
-    od_flag = None
-    bid = None
-    cvt_flag = []
-
-    i = 0
-    while i < len(cmd_parts):
-        part = cmd_parts[i]
-
-        # 特殊处理：当部分以 "b" 开头且包含 "+" 但无法解析为整数时，尝试拆分
-        if part.lower().startswith("b") and "+" in part:
-            try:
-                # 如果后面没有 + 的情况
-                int(part[1:])
-                bid = int(part[1:])
-                i += 1
+    """Collect independent arguments first; apply each modifier exactly once."""
+    mods = []
+    errors = []
+    speed = od = bid = None
+    conversion = []
+    for token in cmd_text.split():
+        part = token.lower()
+        if part.startswith("b") and "+" in part:
+            base, _, suffix = part.partition("+")
+            parsed, error = parse_bid_or_url(base)
+            if error or parsed is None:
+                errors.append(error or "无效的谱面 ID")
                 continue
-            except ValueError:
-                # 进行拆分
-                plus_index = part.find('+')
-                bid_part = part[:plus_index]
-                mod_part = part[plus_index:] 
-                cmd_parts[i] = bid_part
-                cmd_parts.insert(i + 1, mod_part)
-                continue
-
-        # 模组处理
+            if bid is not None:
+                errors.append("请只指定一个谱面 ID。")
+            bid = parsed
+            part = "+" + suffix
         if part.startswith("+"):
-            s = part[1:].upper().replace('+', '')
-            known_mods = ["NC", "DT", "HT", "HR", "EZ", "DC", "IN", "HO"]
-            known_mods.sort(key=lambda x: -len(x))
-            j = 0
-            unknown_parts = []
-            while j < len(s):
-                matched = False
-                for code in known_mods:
-                    if s.upper().startswith(code, j):
-                        parsed_mods.append(code)
-                        j += len(code)
-                        matched = True
-                        break
-                if not matched:
-                    unknown_parts.append(s[j:])
-                    break
-            if unknown_parts:
-                err_msg.append(f"不支持的 mods: {unknown_parts}; ")
-            # 将解析到的模组映射到行为
-            for code in parsed_mods:
-                match code:
-                    case "HR" | "EZ":
-                        match od_flag:
-                            case None:
-                                od_flag = code
-                            case "HR" | "EZ":
-                                err_msg.append(f"EZ/HR 模组冲突: 已设置 {od_flag}, 当前 {code}; ")
-                            case _:
-                                err_msg.append(f"OD覆写与 EZ/HR 模组冲突: 已设置 OD{od_flag}, 当前 {code}; ")
-                    case "DT" | "NC":
-                        speed_rate *= 1.5
-                    case "HT" | "DC":
-                        speed_rate *= 0.75
-                    case "IN":
-                        if not cvt_flag:
-                            cvt_flag = ["IN"]
-                        else:
-                            err_msg.append(f"模组冲突: 已设置 {cvt_flag[0]}, 当前 {code}; ")
-                    case "HO":
-                        if not cvt_flag:
-                            cvt_flag = ["HO"]
-                        else:
-                            err_msg.append(f"模组冲突: 已设置 {cvt_flag[0]}, 当前 {code}; ")
-            mod_display = ('+' + '+'.join(parsed_mods)) if parsed_mods else "NM"
-            i += 1
-            continue
-
-        # 倍速处理
-        if part.lower().startswith("x") or part.startswith("*") or part.lower().startswith("×"):
+            letters = part.upper().replace("+", "")
+            if not letters:
+                errors.append("请在 + 后填写模组。")
+            for i in range(0, len(letters), 2):
+                code = letters[i:i + 2]
+                if code in {"NC", "DT", "HT", "DC", "HR", "EZ", "IN", "HO"}:
+                    mods.append(code)
+                else:
+                    errors.append(f"不支持的模组：{code}")
+        elif part.startswith(("x", "*", "×")):
             try:
                 value = float(part[1:])
-                if 0.25 <= round(value, 3) <= 3.0:
-                    speed_rate = round(value, 3)
-                else:
-                    err_msg.append(f"倍速必须在0.25到3.0之间: {part[1:]}x; ")
             except ValueError:
-                err_msg.append(f"无效的倍速: {part[1:]}; ")
-            i += 1
-            continue
-
-        # OD覆写
-        if part.lower().startswith("od"):
+                errors.append("无效的倍速。")
+                continue
+            if speed is not None:
+                errors.append("请只指定一个倍速。")
+            if not 0.25 <= value <= 3:
+                errors.append("倍速必须在 0.25 到 3.0 之间。")
+            else:
+                speed = value
+        elif part.startswith("od"):
             try:
-                od_value = float(part[2:])
-                if -15 <= od_value <= 15:
-                    od_flag = od_value
-                else:
-                    err_msg.append(f"OD值必须在-15到15之间: OD{od_value}; ")
+                value = float(part[2:])
             except ValueError:
-                err_msg.append(f"无效的OD: {part[2:]}; ")
-            i += 1
-            continue
+                errors.append("无效的 OD。")
+                continue
+            if od is not None:
+                errors.append("请只指定一个 OD。")
+            if -15 <= value <= 15:
+                od = value
+            else:
+                errors.append("OD 必须在 -15 到 15 之间。")
+        else:
+            parsed, error = parse_bid_or_url(token)
+            if error:
+                errors.append(error)
+            if parsed is not None:
+                if bid is not None:
+                    errors.append("请只指定一个谱面 ID。")
+                bid = parsed
 
-        # 获取bid（支持 b<bid> 或 mania 谱面网址）
-        parsed_bid, bid_err = parse_bid_or_url(part)
-        if bid_err is not None:
-            err_msg.append(f"{bid_err}; ")
-            i += 1
-            continue
-        if parsed_bid is not None:
-            bid = parsed_bid
-            i += 1
-            continue
+    speed = speed if speed is not None else 1.0
+    rate_mod = None
+    for code in mods:
+        if code in {"HR", "EZ"}:
+            if od is not None:
+                errors.append("OD 覆写、HR 和 EZ 只能选择一种。")
+            od = code
+        elif code in {"IN", "HO"}:
+            if conversion:
+                errors.append("IN 和 HO 只能选择一种。")
+            conversion = [code]
+        elif rate_mod is not None:
+            errors.append("DT、NC、HT 和 DC 只能选择一种。")
+        else:
+            rate_mod = code
+            speed *= 1.5 if code in {"DT", "NC"} else 0.75
+    if not 0.25 <= speed <= 3:
+        errors.append("应用模组后的倍速必须在 0.25 到 3.0 之间。")
+    display = "+" + "+".join(mods) if mods else "NM"
+    return round(speed, 3), od, conversion, bid, display, errors
 
-        i += 1
-
-    return speed_rate, od_flag, cvt_flag, bid, mod_display, err_msg
 
 def is_mc_file(file_path: str) -> bool:
     """

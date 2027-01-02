@@ -189,14 +189,13 @@ class AsyncTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(Path(seen['directory']).exists())
 
     async def test_existing_ett_handler_reports_original_chart_failure(self):
-        # Consumer source is read from the unchanged deployed-source mirror.
         path=ROOT/'handlers/ett.py'
         if not path.exists():
             path=ROOT.parents[2]/'osu-plugin-repair/source/astrbot_plugin_osumania_toolkit/handlers/ett.py'
         tree=ast.parse(path.read_text())
         function=next(n for n in tree.body if isinstance(n,ast.AsyncFunctionDef) and n.name=='run_ett')
         message='MinaCalc 0.75.1 无法计算该 7K 原谱（手部音符计数断言失败）。已保留全部轨道，未删中轨或转成 6K，不提供近似 MSD。'
-        ns={'AstrMessageEvent':object,'parse_cmd':lambda x:(1,None,None,None,'NM',[]),
+        ns={'AstrMessageEvent':object,'_parse_ett_request':lambda text:(1,5774801,.93,[]),
             'get_attached_file':AsyncMock(side_effect=c.OfficialRunnerError(message)),
             '_CHART_EXTS':('.osu',),'OfficialRunnerError':c.OfficialRunnerError,
             'ETTParseError':type('ETTParseError',(Exception,),{}),

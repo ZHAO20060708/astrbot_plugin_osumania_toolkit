@@ -46,7 +46,7 @@
 | `/mapview` | `/rework` | 谱面键型分析与难度估计 | 单个 `.osu/.mc`、`b<bid>`/网址使用新版卡片；图包支持批量分析；支持 `+mods x倍速 OD值` |
 | `/ett` | `/msd` | Etterna MSD 难度计算 | 回复谱面/图包 或 `b<bid>`；支持 `x倍速` 与目标分数率 |
 | `/pattern` | `/键型` | 谱面键型分析 | 回复谱面/图包 或 `b<bid>`；加 `-d` 输出详细文本 |
-| `/analyze` | `/分析` | 回放作弊 / 异常分析 | 回复 `.osr/.mr`，可选指定 `b<bid>`；加 `-reason` 输出判定详情 |
+| `/analyze` | `/分析`、`/analyse` | 回放作弊 / 异常分析 | 回复 `.osr/.mr`，可选指定 `b<bid>`；加 `-reason` 输出判定详情 |
 | `/delta` | `/偏差` | 判定偏差柱状图 | 回复 `.osr/.mr` 并指定 `b<bid>` |
 | `/scatter` | `/散点` | 判定散点图 | 回复 `.osr/.mr` 并指定 `b<bid>` |
 | `/spectrum` | `/频谱` | 回放打击频谱图 | 回复 `.osr/.mr` |
@@ -62,12 +62,23 @@
 
 ---
 
+## 常用示例
+
+- `/ma 5774801` 查谱，`/mag 5774801+dt` 显示变速曲线。`/mapview b5774801 +DT +HR` 和 `+DTHR` 等价。速度模组与显式倍速相乘，最终限 0.25–3.0；`OD0` 是有效覆写值。
+- `/msd b5774801 x1.25 0.98` 传入目标分数率，默认 0.93。Linux ARM64 随附的 MinaCalc 0.75.1 在内部将大于 0.965 的值按 0.965 计算，结果会标出这一上限。
+- `/acc`、`/acc -r` 可跟随提示输入段位、各曲物量或文件。也可发 `/acc 1145,1419,1981 99-98-97`，或回复单首谱面发 `/单曲 1 99.5`。ACC 必须在 0–100 之间；反推会考虑两位小数舍入。
+- 同群成员各自完成 `/acc`、`/analyze` 和 `/cvtscore` 的补充输入。回复回放时，只有包含有效按键的文件才进入分析；默认保留可疑标记，`-reason` 可查看原因。源成绩的评级和灯使用与回放头相同的判定数。
+- 图包在独立临时目录中处理。先按配置选取谱面（默认 15），再检查选中内容的展开总大小（上限 256 MiB）。单个 BID 的下载会校验响应长度（若提供）、谱面头与物件行；格式错误或临时失败最多尝试 4 次，明确的 404 会立即返回。
+- `/omtk ma`、`/omtk msd` 可查具体用法。若当前会话启用了玩家查询或统一帮助，`/omtk` 会显示相应入口。工具箱本身只注册自己的命令。
+
 ## 安装与环境说明
 
 1. 将本插件目录克隆或下载至 AstrBot 的 `data/plugins/astrbot_plugin_osumania_toolkit`。
 2. 依赖项由插件自带的引导模块（`dependency_bootstrap.py`）或 AstrBot 自动安装，包含科学计算栈（`numpy`, `scipy`, `pandas`, `matplotlib`, `onnxruntime`）与 `playwright`。
 3. `/ett` 自带 Linux x86-64、Linux ARM64 和 Windows 运行器，自动按平台选择。ARM64 使用 Etterna 0.75.1，树莓派无需模拟 x86。源码和重建命令见 [`builder/README.md`](./builder/README.md)。
-4. `/ma` 与 `/mapview` 的单图分析直接复用内置的无头 Chromium 实例进行渲染；成绩转换与散点卡片由内置 Jinja2 模板引擎驱动。
+4. `/ma` 与 `/mapview` 的单图分析使用无头 Chromium。回放图使用本地 Matplotlib，每次请求独立保存。成绩转换等 HTML 卡片通过 AstrBot 的模板渲染服务生成；服务不可用时提供文字结果。
+
+在带有这些依赖的独立 AstrBot 环境中，把插件父目录加入 `PYTHONPATH`，在插件根目录执行 `python -m unittest discover -s tests`。新增回归用合成数据验证多轮输入、图包和出图隔离、回放校验、下载重试、计分与帮助。
 
 ---
 

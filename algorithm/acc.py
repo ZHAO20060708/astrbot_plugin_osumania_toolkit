@@ -1,4 +1,7 @@
 import asyncio
+import math
+import re
+from dataclasses import dataclass, field
 
 from typing import Tuple, List
 from pathlib import Path
@@ -28,6 +31,9 @@ def calculate_acc(note_counts: List, acc_str: str, sv2_flag: bool = False) -> Tu
             return None, f"ACC变化需要{len(note_counts)}个值，但提供了{len(acc_parts)}个"
         
         acc_change = [float(acc) for acc in acc_parts]
+        for index, value in enumerate(acc_change, start=1):
+            if not math.isfinite(value) or not 0 <= value <= 100:
+                return None, f"第{index}首的 ACC 必须是 0 到 100 之间的有限数值。"
         if any(notes <= 0 for notes in note_counts):
             return None, "物量必须为正整数"
 
@@ -52,7 +58,11 @@ def calculate_acc(note_counts: List, acc_str: str, sv2_flag: bool = False) -> Tu
                 
                 acc = (curr_product - prev_product) / note_counts[i]
             
-            single_accs.append(round(acc, 2))
+            # Propagate up to 0.005 percentage points of roundoff in each input.
+            tolerance = .005 * (prefix_notes[i] + prefix_notes[i + 1]) / note_counts[i]
+            if not -tolerance - 1e-9 <= acc <= 100 + tolerance + 1e-9:
+                return None, f"第{i + 1}首反推 ACC 超出 0–100%，请核对该段物量与累计 ACC。"
+            single_accs.append(round(min(100.0, max(0.0, acc)), 2))
         
         return single_accs, None
         
@@ -81,6 +91,9 @@ def calculate_acc_change(note_counts: List, single_acc_str: str) -> Tuple:
             return None, f"单曲ACC需要{len(note_counts)}个值，但提供了{len(single_parts)}个"
 
         single_accs = [float(acc) for acc in single_parts]
+        for index, value in enumerate(single_accs, start=1):
+            if not math.isfinite(value) or not 0 <= value <= 100:
+                return None, f"第{index}首的 ACC 必须是 0 到 100 之间的有限数值。"
         if any(notes <= 0 for notes in note_counts):
             return None, "物量必须为正整数"
 
@@ -197,99 +210,78 @@ def extract_note_counts_from_dan(entry: List, sv2_flag: bool = False) -> Tuple:
 
     return None, "该段位不支持 ScoreV2 数据"
 
-def parse_acc_cmd(cmd_text: str) -> Tuple:
-    """
-    解析acc命令参数
-    
-    参数:
-        cmd_text: str, 命令文本
-    
-    返回:
-        tuple: (段位名, ACC字符串, bid, num_songs, sv2_flag, reverse_flag, 错误信息)
-    """
-    # 移除命令前缀
-    cmd_text = cmd_text.strip()
-    prefixes = ["/acc ", "acc ", "/单曲 ", "单曲 "]
-    for prefix in prefixes:
-        if cmd_text.startswith(prefix):
-            cmd_text = cmd_text[len(prefix):].strip()
-            break
-    
-    if not cmd_text:
-        return None, None, None, 4, False, False, None  # 进入交互模式 默认4段
-    
-    cmd_parts = cmd_text.split()
-    err_msg = []
-    
-    bid = None
-    num_songs = 4
-    acc_str = None
-    dan_name = None
-    sv2_flag = False
-    reverse_flag = False
-    
-    # 解析命令
-    i = 0
-    while i < len(cmd_parts):
-        part = cmd_parts[i]
+@dataclass
+class AccRequest:
+    dan: str | None = None
+    bid: int | None = None
+    counts: list[int] | None = None
+    songs: int | None = None
+    values: str | None = None
+    sv2: bool = False
+    reverse: bool = False
+    errors: list[str] = field(default_factory=list)
 
-        # sv2加权模式
+
+def parse_acc_request(text: str, *, strict: bool = True) -> AccRequest:
+    """Parse source, count, flags and values without merging independent tokens."""
+    request = AccRequest()
+    parts = re.sub(r"^/?(?:acc|单曲)(?:\s+|$)", "", text.strip(), flags=re.I).split()
+    for part in parts:
         if part.lower() == "-sv2":
-            sv2_flag = True
-            i += 1
+            request.sv2 = True
             continue
-
-        # 反推模式（仅首轮命令支持）
         if part.lower() == "-r":
-            reverse_flag = True
-            i += 1
+            request.reverse = True
             continue
-        
-        # 优先匹配预设段位名，避免 beta 等 b 开头段位被误判为 b<bid>
+        # Presets take precedence over b<bid>, especially "beta".
         if validate_dan_name(part, None):
-            dan_name = part
-            i += 1
+            if request.dan:
+                request.errors.append("请只指定一个段位。")
+            request.dan = part
             continue
-
-        # 获取bid（支持 b<bid> 或 mania 谱面网址）
-        parsed_bid, bid_err = parse_bid_or_url(part)
-        if bid_err is not None:
-            err_msg.append(f"{bid_err}; ")
-            i += 1
+        bid, error = parse_bid_or_url(part)
+        if error:
+            request.errors.append(error)
             continue
-        if parsed_bid is not None:
-            bid = parsed_bid
-            i += 1
+        if bid is not None:
+            if request.bid:
+                request.errors.append("请只指定一个谱面 ID。")
+            request.bid = bid
             continue
-
-        # 获取num_songs
-        elif part.isdigit():
-            try:
-                num_songs = int(part)
-                if num_songs <= 0 or num_songs >= 10:
-                    err_msg.append("单曲个数必须属于区间(0,10)。")
-            except ValueError:
-                err_msg.append(f"无效的单曲个数: {part}; ")
-            i += 1
+        if "," in part:
+            counts = part.split(",")
+            if (request.counts is not None or len(counts) > 9 or
+                    any(not n.isdecimal() or len(n) > 9 or int(n) == 0 for n in counts)):
+                request.errors.append("请用半角逗号分隔正整数物量（最多 9 首）。")
+            else:
+                request.counts = [int(n) for n in counts]
             continue
-
-        # 获取 acc 变化字符串
-        elif '-' in part:
-            try:
-                acc_str = part
-            except ValueError:
-                err_msg.append(f"无效的acc变化: {part}; ")
-            i += 1
+        if part.isdecimal() and request.songs is None and not (request.dan or request.counts):
+            if len(part) != 1 or not 1 <= int(part) <= 9:
+                request.errors.append("单曲个数必须是 1 到 9。")
+            else:
+                request.songs = int(part)
             continue
+        if "-" in part or re.fullmatch(r"\d*\.?\d+|nan|inf", part, re.I):
+            if request.values is not None:
+                request.errors.append("请用 - 分隔 ACC 值。")
+            request.values = part
+        elif strict:
+            request.errors.append("未识别到有效段位名或参数，请发送 /acc help 查看用法。")
 
-        # 未定义的参数
-        else:
-            i += 1
+    if sum(bool(item) for item in (request.dan, request.bid, request.counts)) > 1:
+        request.errors.append("段位、谱面 ID 和自定义物量只能选择一种。")
+    if request.dan and request.sv2 and not validate_dan_name(request.dan, True):
+        request.errors.append(f"该段位不支持 ScoreV2 数据: {request.dan}")
+    return request
 
-    if dan_name and sv2_flag and not validate_dan_name(dan_name, True):
-        err_msg.append(f"该段位不支持 ScoreV2 数据: {dan_name}; ")
 
-    return dan_name, acc_str, bid, num_songs, sv2_flag, reverse_flag, err_msg
+def parse_acc_cmd(cmd_text: str) -> Tuple:
+    """Retain the original seven-value interface for algorithm consumers."""
+    request = parse_acc_request(cmd_text, strict=False)
+    return (request.dan, request.values, request.bid, request.songs or 4,
+            request.sv2, request.reverse, request.errors)
+
 
 def validate_dan_name(dan_name: str, sv2_flag: bool = None):
     """
@@ -396,6 +388,8 @@ def parse_osu_file(file_path: Path) -> dict:
     osu_obj = osu_file(file_path)
     osu_obj.process()
 
+    if osu_obj.status != "OK" or not osu_obj.note_rows:
+        raise ValueError("谱面损坏或没有有效音符。")
     if str(osu_obj.GameMode) != '3':
         raise ValueError("该谱面不是 mania 模式")
 
@@ -493,6 +487,8 @@ def calculate_note_counts(parsed_data, num_songs: int = 4, sv2_flag: bool = Fals
 
     if not objects:
         return [0] * num_songs
+    if num_songs == 1:
+        return [sum(_get_note_weight(note[1], sv2_flag) for note in objects)]
     
     # 按时间排序
     objects.sort(key=lambda x: x[0])

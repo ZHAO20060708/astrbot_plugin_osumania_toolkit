@@ -3,13 +3,40 @@ from __future__ import annotations
 import unittest
 
 from astrbot_plugin_osumania_toolkit.algorithm.acc import (
+    calculate_acc,
+    calculate_acc_change,
     calculate_acc_from_dan,
+    calculate_note_counts,
     parse_acc_cmd,
 )
 from astrbot_plugin_osumania_toolkit.data.dan import dan_data
 
 
 class AccCommandTests(unittest.TestCase):
+    def test_out_of_range_and_nonfinite_values(self):
+        for calculate in (calculate_acc, calculate_acc_change):
+            for value in ("nan", "inf", "101", "-1", "NaN"):
+                result, error = calculate([120], value)
+                self.assertIsNone(result, (calculate, value))
+                self.assertTrue(error)
+        for value in ("99-100-10-10", "99-98-10-10"):
+            result, error = calculate_acc_from_dan("beta", value)
+            self.assertIsNone(result)
+            self.assertIn("首", error)
+
+    def test_reverse_roundoff_can_reach_100_or_zero(self):
+        counts = [5000, 400, 50]
+        for scores in ("99.97-100-100", "12.34-0-0"):
+            cumulative, _ = calculate_acc_change(counts, scores)
+            values, err = calculate_acc(counts, "-".join(map(str, cumulative)))
+            self.assertIsNone(err)
+            self.assertTrue(all(0 <= v <= 100 for v in values))
+
+    def test_single_song_scalar_and_single_note(self):
+        for value in ("99.5", "100", "0"):
+            self.assertEqual(parse_acc_cmd("b123 1 " + value)[1:4], (value, 123, 1))
+        self.assertEqual(calculate_note_counts([(1000, 1, 1000)], 1), [1])
+
     def test_beta_with_acc_does_not_parse_as_bid(self):
         dan_name, acc_str, bid, num_songs, sv2, rev, errs = parse_acc_cmd(
             "beta 95.99-95.14-95.52-96.45"
